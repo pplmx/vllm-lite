@@ -2883,3 +2883,50 @@ MLA production wiring), Phase 31-F follow-ups (`expand_kv`
 fused kernel + PagedKV host round-trip elimination — both
 very-high complexity), or back to due-diligence drift closure
 if any items open up.
+
+## Mutation tooling repair — 2026-12-06 P42 batch
+
+Three of the mutation recipes had never worked, in three different ways, and
+each failure was silent or misleading rather than loud:
+
+1. `just mutants` exited 127 (`--timeout: command not found`) *after* finishing
+   the whole scan: a comment sat inside a backslash continuation, and bash
+   strips comments only after joining the continued line.
+2. `mutants-report` / `mutants-cfg-pair` selected `.status == "SURVIVED"` from
+   `mutants.json`, which has no outcome field — both printed nothing whatever
+   the scan found.
+3. `mutants-cfg-pair` passed `--features X --all-features` (the latter wins,
+   so the "feature on" run was really "all features"), failed on a clean tree
+   because cargo-mutants does not create an `--output` parent, and hid that
+   behind `|| true`.
+
+`--baseline skip` is gone as well. The test it worked around left the
+default-feature build in `158d4704` (cfg gate) + `6a573ca9` (capture before
+asserting). Verified `Baseline: Success` without the flag on `sampling.rs`,
+`engine/**`, `scheduler/**`, `scheduler/policy` and `speculative/**` under
+default features, plus `engine/cuda_graph.rs` under `cuda-graph` and
+`--all-features`.
+
+### Real coverage gap found by the repair
+
+`cuda_graph_enabled_follows_the_executor` — the only test that drives
+`EngineBuilder::with_cuda_graph_executor` — was gated on
+`all(cuda-graph, multi-node)` without touching `multi-node`. The
+`--features cuda-graph` scan therefore never compiled it, and
+`set_cuda_graph_executor -> ()` survived BOTH the feature-on and the default
+scan. Narrowing the gate to `cuda-graph` takes that scan from 3 survivors to 2
+and the mutant is now caught; the whole-module default scan is unchanged (38
+missed before and after) because the test only exists with the feature on.
+
+Measured cross-build invariant for `engine/**` (mutation-by-mutation, not by
+argument): all 38 default-build misses are caught (29) or unviable (9) under
+`--all-features`; all 5 all-features misses are caught (4) or unviable (1) in
+the default build. **No mutant survives both builds.**
+
+`scripts/check_justfile_descriptions.py` now also rejects a comment inside a
+backslash continuation (verified by re-introducing the bug); `just --list`
+parses such a recipe fine, so only a real invocation revealed it.
+
+Gates after the batch: fmt, clippy (deny tier), nextest default 2592/2592,
+nextest all-features 2724/2724, `cargo doc` both feature sets, public-api-check,
+doc-coverage 81.50% (target 65%), doctest.
