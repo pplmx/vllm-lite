@@ -86,22 +86,53 @@ fn test_role_from_str() {
 
 #[test]
 fn test_required_action_for_path() {
-    assert_eq!(RbacMiddleware::required_action_for_path("/health"), None);
+    // Every arm of `required_action_for_path` is pinned here. `/metrics` was
+    // NOT covered, and `cargo mutants` deleting its match arm survived: the
+    // request then fell through to the `_ => Some("read")` default, so a plain
+    // `User` (which has "read") could scrape Prometheus instead of needing
+    // "view_metrics" (Admin|Operator).
+
+    // Unauthenticated, with and without a trailing slash.
+    for path in ["/health", "/ready", "/health/", "/ready/"] {
+        assert_eq!(
+            RbacMiddleware::required_action_for_path(path),
+            None,
+            "{path} must be unauthenticated"
+        );
+    }
+
     assert_eq!(
         RbacMiddleware::required_action_for_path("/v1/models"),
         Some("read")
     );
+
+    for path in ["/v1/chat/completions", "/v1/completions", "/v1/embeddings"] {
+        assert_eq!(
+            RbacMiddleware::required_action_for_path(path),
+            Some("execute"),
+            "{path} must require execute"
+        );
+    }
+
+    // Must NOT degrade to the "read" default.
     assert_eq!(
-        RbacMiddleware::required_action_for_path("/v1/chat/completions"),
-        Some("execute")
+        RbacMiddleware::required_action_for_path("/metrics"),
+        Some("view_metrics"),
+        "/metrics must require view_metrics, not the least-privilege read default"
     );
+
+    for path in ["/admin", "/admin/", "/admin/users"] {
+        assert_eq!(
+            RbacMiddleware::required_action_for_path(path),
+            Some("manage_users"),
+            "{path} must require manage_users"
+        );
+    }
+
     assert_eq!(
-        RbacMiddleware::required_action_for_path("/admin/users"),
-        Some("manage_users")
-    );
-    assert_eq!(
-        RbacMiddleware::required_action_for_path("/admin"),
-        Some("manage_users")
+        RbacMiddleware::required_action_for_path("/v1/unknown"),
+        Some("read"),
+        "unknown paths must default to read, never to a weaker None"
     );
 }
 
@@ -209,4 +240,48 @@ async fn test_rbac_allows_anonymous_on_health() {
     let req = build_request("GET", "/health", None, None);
     let resp = app.oneshot(req).await.unwrap();
     assert_eq!(resp.status(), AxStatusCode::OK);
+}
+
+/// The five `Role::can_*` predicates ARE the documented authorization matrix
+/// ("admin-only", "admin or operator", ...) and are public API, so an embedder
+/// can branch on them. Nothing tested them: `cargo mutants` replaced each body
+/// with `true` and with `false` and every one survived, so a widened
+/// `can_write_models` would ship silently.
+///
+/// This pins all four roles against all five permissions — the exhaustive
+/// table, not spot checks, because a spot check leaves the other cells free to
+/// drift.
+#[test]
+fn role_capability_matrix_is_pinned() {
+    // (role, read_models, write_models, manage_users, view_metrics, access_admin)
+    let matrix = [
+        (Role::Admin, true, true, true, true, true),
+        (Role::Operator, true, false, false, true, false),
+        (Role::User, true, false, false, false, false),
+        (Role::Anonymous, false, false, false, false, false),
+    ];
+
+    for (role, read, write, manage, metrics, admin) in matrix {
+        assert_eq!(role.can_read_models(), read, "{role:?}.can_read_models");
+        assert_eq!(role.can_write_models(), write, "{role:?}.can_write_models");
+        assert_eq!(role.can_manage_users(), manage, "{role:?}.can_manage_users");
+        assert_eq!(
+            role.can_view_metrics(),
+            metrics,
+            "{role:?}.can_view_metrics"
+        );
+        assert_eq!(role.can_access_admin(), admin, "{role:?}.can_access_admin");
+    }
+}
+
+/// `Anonymous` must be denied everything. This is the fail-closed invariant the
+/// `from_str` fallback relies on: an unparsable role becomes `Anonymous`, so if
+/// any predicate returned `true` for it, a typo in a claim would grant access.
+#[test]
+fn anonymous_is_denied_every_capability() {
+    assert!(!Role::Anonymous.can_read_models());
+    assert!(!Role::Anonymous.can_write_models());
+    assert!(!Role::Anonymous.can_manage_users());
+    assert!(!Role::Anonymous.can_view_metrics());
+    assert!(!Role::Anonymous.can_access_admin());
 }
