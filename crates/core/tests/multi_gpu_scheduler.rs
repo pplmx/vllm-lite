@@ -9,6 +9,16 @@
 //! so the same test suite validates logic correctness regardless of
 //! hardware.
 //!
+//! NOTE: the six `gpu_scheduler_*` tests used to carry
+//! `#[ignore = "requires CUDA GPU hardware"]` AND an unused
+//! `let _device = vllm_testing::gpu_device();`. Neither was needed: the
+//! bodies drive `SchedulerEngine` against stub models and never touch a
+//! device, so the attribute only kept them out of every CI run (25 such
+//! tests across this file and `gpu_engine_e2e.rs` ran nowhere), and the
+//! `gpu_device()` call would have panicked on the CPU-only runner the comment
+//! above says they support. Both are gone; the tests now run as part of the
+//! normal `--all-features` suite.
+//!
 //! Run with:
 //!   `cargo nextest run` -p vllm-core --test multi_gpu_scheduler --no-fail-fast
 //!
@@ -273,12 +283,7 @@ fn scheduler_supports_distributed_kv_wiring() {
 /// set of prompt sizes, exercising different KV block allocation patterns.
 #[cfg(feature = "cuda-graph")]
 #[test]
-#[ignore = "requires CUDA GPU hardware"]
 fn gpu_scheduler_handles_variable_prompt_lengths() {
-    // GPU-first: resolve CUDA device (panics if CUDA unavailable, which
-    // is correct — this test is #[ignore]d anyway and only runs on GPU).
-    let _device = vllm_testing::gpu_device();
-
     let config = SchedulerConfig::default();
     let mut scheduler = make_scheduler(config, 4096);
 
@@ -307,10 +312,7 @@ fn gpu_scheduler_handles_variable_prompt_lengths() {
 /// to make room for another, potentially across GPU boundaries.
 #[cfg(feature = "cuda-graph")]
 #[test]
-#[ignore = "requires CUDA GPU hardware"]
 fn gpu_scheduler_preempts_under_memory_pressure() {
-    let _device = vllm_testing::gpu_device();
-
     // Tight KV block budget to force preemption.
     let mut scheduler = make_pressure_scheduler(2);
 
@@ -343,10 +345,7 @@ fn gpu_scheduler_preempts_under_memory_pressure() {
 /// should still produce valid batches.
 #[cfg(feature = "cuda-graph")]
 #[test]
-#[ignore = "requires CUDA GPU hardware"]
 fn gpu_scheduler_batch_building_respects_partition() {
-    let _device = vllm_testing::gpu_device();
-
     // Check if we're in a partitioned environment (nextest hash partition).
     let visible = std::env::var("CUDA_VISIBLE_DEVICES");
     if let Ok(val) = &visible {
@@ -389,10 +388,7 @@ fn gpu_scheduler_batch_building_respects_partition() {
 /// memory fragmentation across GPUs must be minimized.
 #[cfg(feature = "cuda-graph")]
 #[test]
-#[ignore = "requires CUDA GPU hardware"]
 fn gpu_scheduler_completes_and_frees_blocks() {
-    let _device = vllm_testing::gpu_device();
-
     let config = SchedulerConfig::default();
     let mut scheduler = make_scheduler(config, 512);
 
@@ -430,11 +426,8 @@ fn gpu_scheduler_completes_and_frees_blocks() {
 /// premium requests need guaranteed latency.
 #[cfg(feature = "cuda-graph")]
 #[test]
-#[ignore = "requires CUDA GPU hardware"]
 fn gpu_scheduler_priority_scheduling() {
     use vllm_core::types::Priority;
-
-    let _device = vllm_testing::gpu_device();
 
     let config = SchedulerConfig {
         enable_priority_scheduling: true,
@@ -469,10 +462,7 @@ fn gpu_scheduler_priority_scheduling() {
 /// sharing reduces redundant computation.
 #[cfg(feature = "cuda-graph")]
 #[test]
-#[ignore = "requires CUDA GPU hardware"]
 fn gpu_scheduler_prefix_cache_sharing() {
-    let _device = vllm_testing::gpu_device();
-
     let config = SchedulerConfig {
         enable_pd_separation: true,
         ..Default::default()

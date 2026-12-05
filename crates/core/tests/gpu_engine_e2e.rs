@@ -1,26 +1,21 @@
 #![allow(clippy::doc_markdown)]
 
-//! GPU-accelerated engine E2E integration tests.
+//! Engine E2E integration tests under the `cuda-graph` / `multi-node` features.
 //!
-//! GPU-First Policy: These tests use real CUDA devices when available
-//! (via `vllm_testing::gpu_device()` / `gpu_or_cpu()`), running the full
-//! engine pipeline (scheduler → model forward → KV cache → sampling)
-//! on the GPU. On CPU-only CI, tests fall back to CPU execution so the
-//! same test suite validates engine correctness regardless of hardware.
+//! These run the full engine pipeline (scheduler → model forward → KV cache
+//! → sampling) against `GpuTestModel`, a STUB backend: despite the file name
+//! and the `gpu_`-prefixed test names, no test here allocates a CUDA device
+//! or touches real `Qwen3Model` weights. They are ordinary CPU tests that
+//! simply need one of the features enabled, so they run in the normal suite.
 //!
-//! Tests cover:
-//!   - Continuous batching on GPU with real Qwen3Model
-//!   - KV cache allocation, recycling, and block management on GPU
-//!   - Preemption and recovery under GPU memory pressure
-//!   - Prefix cache sharing on GPU
-//!   - Multi-step decode with continuous batching
+//! (This header used to claim "real CUDA devices" and "real Qwen3Model", and
+//! four of the tests were `#[ignore = "requires CUDA GPU hardware"]` with a
+//! discarded `let _device = vllm_testing::gpu_device();`. The stub never
+//! dereferences that device, so all four passed unchanged once the attribute
+//! and the call were removed — they had simply never run in CI.)
 //!
 //! Run:
 //!   cargo test --test gpu_engine_e2e -p vllm-core --all-features
-//!
-//! On GPU hardware:
-//!   cargo nextest run --run-ignored all -p vllm-core --all-features \
-//!     --test gpu_engine_e2e
 //!
 //! Multi-GPU distribution via nextest partitioning:
 //!   CUDA_VISIBLE_DEVICES=0 cargo nextest run --run-ignored all \
@@ -481,19 +476,20 @@ fn engine_e2e_error_recovery_continues() {
 // GPU-specific tests (#[ignore] — require CUDA hardware)
 // ─────────────────────────────────────────────────────────────────
 
-/// GPU-accelerated E2E: run the full engine pipeline on a CUDA device.
-/// This test verifies that the engine works correctly with GPU-resident
-/// tensors, KV cache allocation on GPU, and model forward passes on GPU.
+/// Full engine pipeline under the `cuda-graph` feature.
 ///
-/// Uses `vllm_testing::gpu_device()` which returns a CUDA device or
-/// skips if CUDA is unavailable.
+/// Drives `GpuTestModel` — a stub backend that allocates nothing on a
+/// device — so this needs no GPU. (It previously called
+/// `vllm_testing::gpu_device()` and carried
+/// `#[ignore = "requires CUDA GPU hardware"]`; the call's return value was
+/// discarded and the stub it feeds never dereferences a device, so the pair
+/// only served to keep the test out of every CI run while claiming a
+/// requirement it did not have. `gpu_device()` also panics rather than skips,
+/// so on the CPU-only runner this file is meant to support it would have
+/// failed rather than been skipped.)
 #[cfg(feature = "cuda-graph")]
 #[test]
-#[ignore = "requires CUDA GPU hardware"]
 fn gpu_engine_e2e_continuous_batching() {
-    // GPU-first: resolve CUDA device.
-    let _device = vllm_testing::gpu_device();
-
     let config = e2e_scheduler_config();
     let mut engine = make_engine_with_config(config, 2048);
 
@@ -546,10 +542,7 @@ fn gpu_engine_e2e_continuous_batching() {
 /// a CUDA device.
 #[cfg(feature = "cuda-graph")]
 #[test]
-#[ignore = "requires CUDA GPU hardware"]
 fn gpu_engine_e2e_kv_cache_allocation() {
-    let _device = vllm_testing::gpu_device();
-
     // Use a config with limited KV blocks to stress allocation.
     let config = SchedulerConfig {
         max_num_seqs: 4,
@@ -595,10 +588,7 @@ fn gpu_engine_e2e_kv_cache_allocation() {
 /// that the shutdown is clean (no resource leaks, no panics).
 #[cfg(feature = "cuda-graph")]
 #[test]
-#[ignore = "requires CUDA GPU hardware"]
 fn gpu_engine_e2e_graceful_shutdown() {
-    let _device = vllm_testing::gpu_device();
-
     let config = e2e_scheduler_config();
     let mut engine = make_engine_with_config(config, 512);
 
@@ -626,10 +616,7 @@ fn gpu_engine_e2e_graceful_shutdown() {
 /// configured with CUDA graph settings and that the config is respected.
 #[cfg(feature = "cuda-graph")]
 #[test]
-#[ignore = "requires CUDA GPU hardware"]
 fn gpu_engine_cuda_graph_config_respected() {
-    let _device = vllm_testing::gpu_device();
-
     let config = SchedulerConfig {
         cuda_graph: vllm_core::scheduler::SchedulerCudaGraphConfig {
             enabled: true,
