@@ -151,3 +151,54 @@ Output written to `.mutants-out/`. Summary line from the run:
 - `.mutants-out/mutants.out/timeout.txt` — 2 timeout mutants
 - `.mutants-out/mutants.out/unviable.txt` — 43 unviable mutants
 - `/tmp/mutants-scheduler-baseline.log` — raw cargo-mutants output
+
+## Rescan with nextest + multi-node (2026-12-06)
+
+Re-ran the whole module through the repaired `just mutants-featured scheduler
+multi-node`, which now uses `--test-tool nextest --timeout 120`:
+
+| Status   |  Count |
+| -------- | -----: |
+| Caught   |    521 |
+| Missed   |      3 |
+| Timeout  |      4 |
+| Unviable |     62 |
+| Total    |    590 |
+
+Conservative score (timeouts count as undetected):
+**521 / (521 + 3 + 4) = 98.67%**
+
+The earlier 443-mutant scan and this 590-mutant one are not strictly
+comparable: `multi-node` compiles a large block of distributed-KV wiring that
+the default build removes entirely, and the last scan also includes modules
+whose test scope changed. Compare `Missed` + `Timeout`, not `Total`.
+
+### The three survivors
+
+| Site                                                  | Verdict                     |
+| ----------------------------------------------------- | --------------------------- |
+| `update.rs:324` `requeue_partial_prefills` `<`→`<=`   | boundary; not yet covered   |
+| `update.rs:192` `push_token_and_allocate` `+`→`*`     | arithmetic; not yet covered |
+| `engine/memory.rs:173` `execute_preemption` `+=`→`*=` | arithmetic; not yet covered |
+
+### The four timeouts are hangs, not escapes
+
+Every one of them turns a loop into a non-terminating one:
+
+- `seq_id_is_taken -> true` makes `while self.seq_id_is_taken(self.next_seq_id)`
+  in `add_request_inner` never exit — the counter walks upward forever.
+- `MemoryManager::allocate -> Some(vec![])` and
+  `BlockAllocator::allocate -> Some(vec![])` hand back "success" with zero
+  blocks, so the caller's `while len < needed` loop never makes progress.
+- `requeue_partial_prefills` `+=`→`*=` on a counter that starts at 0 keeps it
+  at 0.
+
+A hang is NOT the same as a survivor. `cargo-mutants` records the whole Test
+phase as TIMEOUT only because one test never returns; the mutated binary is
+still `result: Failure` for the tests that do return. The score script counts
+TIMEOUT as undetected (correctly conservative), but these four are coverage the
+suite already has — it just cannot express "fail" when it is stuck.
+
+Whether to make those loops bounded is a production-semantics question (a
+bounded id-search and a bounded allocation retry are behaviour changes, not
+test changes), so it is left as a follow-up rather than folded in here.

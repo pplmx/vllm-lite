@@ -181,11 +181,15 @@ scan started.
 
 ### Current module sweep
 
-`--all-features`, `--lib` test scope, `cargo-mutants 27.x`:
+`--all-features`, `--lib` test scope, `cargo-mutants 27.x`. The `scheduler/**`
+row is the 2026-12-06 re-run (`just mutants-featured scheduler multi-node`,
+nextest runner); see
+[`mutation-scheduler-baseline.md`](./mutation-scheduler-baseline.md) for why
+its `Total` differs from the older 591.
 
 | Module               | Mutants | Caught |  Missed | Timeout | Unviable |
 | -------------------- | ------: | -----: | ------: | ------: | -------: |
-| `scheduler/**`       |     591 |    515 |      2* |      12 |       62 |
+| `scheduler/**`       |     590 |    521 |      3* |       4 |       62 |
 | `engine/**`          |     228 |    190 |      5† |       0 |       33 |
 | `speculative/**`     |     218 |    157 |       0 |       0 |       61 |
 | `metrics/**`         |     228 |    220 | 18 -> 0 |       0 |        8 |
@@ -196,7 +200,15 @@ scan started.
 | `tracing_init.rs`    |       7 |      4 |  4 -> 0 |       0 |        3 |
 | `traits/**`          |      77 |     59 | 40 -> 0 |       0 |       18 |
 
-\* one is a registered equivalence, the other was fixed after that scan ran.
+\* the `scheduler/**` row's three survivors are unfixed gaps, not equivalences:
+`update.rs:324` (boundary), `update.rs:192` and `engine/memory.rs:173`
+(arithmetic). Its four timeouts are mutations that make a loop non-terminating
+(`seq_id_is_taken -> true`, `allocate -> Some(vec![])`, a counter that starts
+at 0 multiplied by itself) — deadlocks the suite does detect, but expresses as
+a hang rather than a failure. `cargo-mutants` marks the whole run TIMEOUT when
+one test never returns, and the score script conservatively counts that as
+undetected. Fixing them means bounding those loops, which is a production
+behaviour change, so it is tracked separately.
 
 † all five are DEAD `cfg` copies, not gaps: they live in the
 `#[cfg(not(feature = "..."))]` stubs, which `--all-features` compiles out. The
