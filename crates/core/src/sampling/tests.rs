@@ -2480,3 +2480,58 @@ fn test_presence_penalty_at_exactly_epsilon_is_still_applied() {
         logits[1]
     );
 }
+
+#[test]
+fn test_logit_bias_ignores_a_token_id_equal_to_the_vocab_size() {
+    // The bounds check is `idx < logits.len()`. `cargo mutants` relaxes it to
+    // `<=`, which admits `idx == logits.len()` and writes `logits[len] += ..`
+    // — an out-of-bounds panic, not a silent mis-bias.
+    //
+    // The existing "out of range keys" test uses a token id well past the
+    // vocabulary, so both spellings reject it. The off-by-one is only visible
+    // at exactly `len`.
+    let mut logits = vec![1.0f32, 2.0, 3.0];
+    let before = logits.clone();
+    let mut bias = std::collections::HashMap::new();
+    // One valid entry plus one that sits exactly one past the last index.
+    bias.insert(0u32, 5.0f32);
+    bias.insert(u32::try_from(logits.len()).expect("bounded"), 5.0);
+
+    apply_logit_bias(&mut logits, &bias);
+
+    assert_eq!(
+        logits[0],
+        before[0] + 5.0,
+        "the in-range entry must still apply"
+    );
+    assert_eq!(
+        &logits[1..],
+        &before[1..],
+        "a token id equal to the vocabulary size must be ignored, not written"
+    );
+}
+
+#[test]
+fn test_presence_penalty_ignores_a_token_id_equal_to_the_vocab_size() {
+    // The same off-by-one as `apply_logit_bias`, on
+    // `apply_presence_penalty`'s own `idx < logits.len()` guard. Three copies
+    // of this bounds check live in this file; covering one does not cover the
+    // others, and the `apply_logit_bias` test leaves THIS copy untouched
+    // (verified: the `<=` mutant at this line still passed the whole suite).
+    let mut logits = vec![1.0f32, 2.0, 3.0];
+    let before = logits.clone();
+    let out_of_range = u32::try_from(logits.len()).expect("bounded");
+
+    apply_presence_penalty(&mut logits, &[0, out_of_range], 0.5);
+
+    assert_eq!(
+        logits[0],
+        before[0] - 0.5,
+        "the in-range token must still be penalised"
+    );
+    assert_eq!(
+        &logits[1..],
+        &before[1..],
+        "a token id equal to the vocabulary size must be ignored"
+    );
+}

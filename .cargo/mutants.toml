@@ -243,4 +243,38 @@ exclude_re = [
   # early return would have. Measured: the whole 114-test sampling suite passes
   # with the mutant applied.
   'sampling\.rs:203:27: replace \|\| with &&',
+
+  # `apply_logit_bias`'s guard, `bias.is_empty() || logits.is_empty()`,
+  # relaxed to `&&`. Skipping the early return when only ONE side is empty
+  # still does nothing: with an empty `logits` every `idx < logits.len()` is
+  # false (no index is below 0), and with an empty `bias` the loop body never
+  # runs. Measured: the whole sampling suite passes with the mutant applied.
+  'sampling\.rs:765:24: replace \|\| with &&',
+
+  # The two `||` in each penalty guard, relaxed to `&&`. Both guards are
+  # `A || seen.is_empty() || logits.is_empty()`, and every `&&` rewrite only
+  # skips the early return when exactly one of the empties holds — in which
+  # case the loop body does nothing anyway (no `seen` entries to walk, or
+  # `idx < logits.len() == 0` false for every index).
+  #
+  # For the FIRST `||` the extra case is `A && !B || C`: with `A` true the
+  # guard no longer returns, so the loop runs. That looks observable, but in
+  # f32 there is no `penalty` with `0 < |penalty - 1| < EPSILON` — `EPSILON` is
+  # itself the gap above 1.0 — so `A` true means `penalty == 1.0` exactly and
+  # the division is the identity. Measured: whole sampling suite, default and
+  # all-features, passes with each mutant applied.
+  'sampling\.rs:672:45: replace \|\| with &&',
+  'sampling\.rs:672:71: replace \|\| with &&',
+  'sampling\.rs:718:37: replace \|\| with &&',
+  'sampling\.rs:718:63: replace \|\| with &&',
+
+  # `apply_repeat_penalty`'s guard, `(penalty - 1.0).abs() < EPSILON`,
+  # relaxed from `-` to `+`. The two spellings disagree only where
+  # `|penalty + 1| < EPSILON`, i.e. `penalty ~= -1.0`. `repeat_penalty` is
+  # documented as "1.0 disables" with no meaning assigned to negative values,
+  # and the OpenAI mapping floors it at `1e-3`, so that input is outside the
+  # contract rather than a case the guard is meant to distinguish. The
+  # `-` -> `/` sibling on this same expression is NOT equivalent and IS
+  # covered — see `test_repeat_penalty_at_zero_is_not_treated_as_the_no_op`.
+  'sampling\.rs:672:17: replace - with \+',
 ]
