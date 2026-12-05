@@ -817,3 +817,37 @@ fn set_block_hasher_replaces_the_hash_function() {
         "set_block_hasher must actually install a different hasher (was {before})"
     );
 }
+
+#[test]
+fn test_select_victims_breaks_equal_priority_ties_by_lower_seq_id() {
+    // `select_victims` sorts by priority, then seq_id, then LRU. The seq_id
+    // step is only observable when priorities are equal AND the seq_id order
+    // disagrees with the LRU order — otherwise the LRU step decides anyway.
+    //
+    // `cargo mutants` flipped `if cmp != Equal` to `if cmp == Equal` on the
+    // seq_id comparison and no test noticed: the mutant returns the (equal)
+    // cmp when the seq_ids ARE equal (a no-op) and skips the tiebreak when
+    // they differ, so lower-seq-id eviction silently stopped happening.
+    let mut manager = MemoryManager::new(SchedulerConfig::default(), 10);
+
+    // seq 1 owns block 10, seq 2 owns block 20.
+    let seq_low = make_sequence(1, vec![10], Status::Decoding);
+    let seq_high = make_sequence(2, vec![20], Status::Decoding);
+    manager.record_blocks(&[10, 20]);
+
+    // Make the LRU order OPPOSE the seq_id order: touch block 10 last, so
+    // block 10 is most-recently-used and block 20 is least-recently-used.
+    // A pure-LRU pick would therefore be block 20; the seq_id tiebreak must
+    // override it and pick block 10.
+    manager.touch_blocks(&[20]);
+    manager.touch_blocks(&[10]);
+
+    let victims = manager.select_victims(&[seq_low, seq_high], 1);
+
+    assert_eq!(
+        victims,
+        vec![10],
+        "equal priorities must be broken by LOWER seq_id (block 10), \
+         not by the LRU order which favours block 20"
+    );
+}

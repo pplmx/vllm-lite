@@ -501,3 +501,35 @@ fn test_decode_handles_empty_tokens_without_panic() {
     assert_eq!(batch.input_tokens[0], vec![0]);
     assert_eq!(batch.positions[0], vec![0]);
 }
+
+#[test]
+fn chunked_prefill_positions_start_at_the_resume_offset() {
+    // `positions` is what the model uses for RoPE: a resumed chunk must be
+    // encoded at `start..start + n`, not at `0..n`. Nothing asserted this,
+    // and `start + tokens_to_process` only differs from `start *
+    // tokens_to_process` when `start != 0` — so a `+` -> `*` mutant survived
+    // every existing case (they all resume from 0, where both spellings give
+    // 0, or check `num_computed_tokens` instead of `positions`).
+    let chunk_config = ChunkedPrefillConfig {
+        enabled: true,
+        target_chunk_size: 10,
+        max_chunk_size: 20,
+        min_chunk_size: 5,
+    };
+    let composer =
+        BatchComposer::with_chunked_prefill(BatchCompositionConfig::default(), chunk_config);
+
+    let mut seq = make_sequence(1, (0..50u32).collect(), Status::Waiting);
+    seq.num_computed_tokens = 30;
+    let batch = composer.compose_with_chunking(vec![seq], Phase::Prefill, 10000);
+
+    // 30 already computed, 10 per chunk -> positions 30..40.
+    assert_eq!(
+        batch.positions[0],
+        (30..40).collect::<Vec<_>>(),
+        "a resumed chunk must be positioned at start..start + n; got {:?}",
+        batch.positions[0]
+    );
+    assert_eq!(batch.input_tokens[0].len(), 10);
+    assert_eq!(batch.num_computed_tokens[0], 30);
+}
