@@ -3284,6 +3284,15 @@ mod tests {
         req.best_of = Some(1);
         validate_completion_request_fields(&req).expect("n = 1 with best_of = 1 must pass");
 
+        // `n = 2` with best_of = 1 is legal: the outer `n > 1` block runs,
+        // but the inner guard is `best_of > 1`, so a default best_of must not
+        // be rejected. This case is what catches relaxing that inner guard to
+        // `b >= 1`; the n = 1 cases above never reach it.
+        let mut req = sample_completion_request_with_n(2);
+        req.best_of = Some(1);
+        validate_completion_request_fields(&req)
+            .expect("n = 2 with best_of = 1 must pass (best_of > 1 is the rule)");
+
         // And the rejecting side still holds at n = 2, so the guard is not
         // simply disabled.
         let mut req = sample_completion_request_with_n(2);
