@@ -244,4 +244,13 @@ exclude_re = [
   # the pre-existing tests and `test_presence_penalty_zero_is_the_no_op_boundary`,
   # whose own doc-comment records why.
   'sampling\.rs:718:22: replace < with ==',
+
+  # `temperature_sample`'s guard, `temperature <= 0.0 || logits.is_empty()`,
+  # relaxed to `&&`. With `temperature == 0.0` and non-empty logits the early
+  # return is skipped, so the body computes `x / 0.0` -> +/-inf (NaN for a zero
+  # logit). `max_val` is then non-finite, and the very next guard
+  # (`!max_val.is_finite()` -> `greedy_sample(logits)`) returns exactly what the
+  # early return would have. Measured: the whole 114-test sampling suite passes
+  # with the mutant applied.
+  'sampling\.rs:203:27: replace \|\| with &&',
 ]

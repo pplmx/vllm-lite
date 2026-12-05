@@ -2317,3 +2317,114 @@ fn test_presence_penalty_zero_is_the_no_op_boundary() {
         logits[0]
     );
 }
+
+#[test]
+fn test_temperature_tail_fallback_is_the_last_index_not_past_it() {
+    // The cumulative loop returns as soon as `random_threshold <= cumsum`;
+    // when it never triggers, the function falls back to
+    // `TokenId::try_from(probs.len() - 1)`. `cargo mutants` rewrites that `-`
+    // as `+`, giving `probs.len()`, which `try_from` accepts (no panic) — the
+    // sampler silently returns an id ONE PAST the vocabulary.
+    //
+    // The branch only runs when the threshold exceeds the cumulative total,
+    // which every existing test avoids by passing a threshold < 1.0. A
+    // threshold of 2.0 is what reaches it.
+    let logits = [0.1f32, 0.5, 0.3];
+    let last = u32::try_from(logits.len() - 1).unwrap_or(0);
+    assert_eq!(
+        temperature_sample(&logits, 1.0, 2.0),
+        last,
+        "an unreachable threshold must fall back to the LAST valid index"
+    );
+
+    // And the guard's other side, so this is not just a disabled branch: a
+    // threshold below 1.0 returns through the loop.
+    assert!(
+        temperature_sample(&logits, 1.0, 0.5) < u32::try_from(logits.len()).unwrap_or(0),
+        "a reachable threshold must return an in-vocabulary id"
+    );
+}
+
+#[test]
+fn test_top_k_and_top_p_index_the_last_element_in_bounds() {
+    // Three `- 1` index expressions guard array access in these two samplers.
+    // `cargo mutants` rewrites each `-` as `+` or `/`, giving `len` or `len / 1
+    // == len` — both ONE PAST the last valid index. `try_from` only fails on
+    // negative values, so the `TokenId::try_from(...)` wrappers do NOT catch
+    // it, and `indexed[len]` panics outright.
+    //
+    // Each case below is the exact boundary: `k == len`, and a threshold no
+    // cumsum can reach.
+    let logits = [0.4f32, 0.2, 0.1];
+
+    // `top_k_sample`: `select_nth_unstable_by(top_k_limit - 1, ..)` and
+    // `indexed[top_k_limit - 1]` both index the LAST element when k == len.
+    // The mutant asks for index `len`, which panics.
+    let picked = top_k_sample(&logits, logits.len(), 0.5);
+    assert!(
+        usize::try_from(picked).is_ok_and(|p| p < logits.len()),
+        "top_k_sample must return an in-vocabulary index at k == len; got {picked}"
+    );
+
+    // `top_p_sample`: the tail fallback is `indexed[probs.len() - 1]`. Two
+    // rewrites are worth distinguishing, and only one is caught by an
+    // "in bounds" assertion:
+    //   `+` -> `indexed[probs.len() + 1]` panics outright (out of bounds).
+    //   `/` -> `indexed[probs.len()]`. `probs` has been truncated to the
+    //          nucleus `cutoff`, so `probs.len() < indexed.len()` and this
+    //          index is IN BOUNDS — it silently returns the element AFTER the
+    //          nucleus instead of the nucleus's last one.
+    // Hence the assertion is on the exact token, not on the range.
+    let picked = top_p_sample(&logits, 0.5, 2.0);
+    assert_eq!(
+        picked, 1,
+        "the tail fallback must return the last NUCLEUS index (token 1 for \
+         logits [0.4, 0.2, 0.1] with top_p 0.5), not the element after it"
+    );
+}
+
+#[test]
+fn test_top_p_softmax_does_not_overflow_on_large_logits() {
+    // `top_p_sample`'s exponent is `(v - max_val).exp()`. Rewriting that `-`
+    // as `+` is algebraically a softmax shift and would be harmless — but only
+    // in exact arithmetic. In f32 the shift becomes `exp(v + max_val)`, which
+    // OVERFLOWS to `inf` once `max_val` passes ~88.7. The correct form always
+    // exponentiates a non-positive number, so it cannot overflow at all.
+    //
+    // With a max logit of 200 every entry is `exp(>=100)` -> `inf`, the sum is
+    // `inf`, and `inf / inf` is NaN for every probability. The NaN cumsums
+    // never satisfy `random_threshold <= cumsum`, so the sampler falls through
+    // to the tail index instead of the argmax. Measured, not assumed: this
+    // test fails on the `+` mutant with a plain 0 where 2 is correct.
+    let logits = [1.0f32, 200.0, 50.0];
+    assert_eq!(
+        top_p_sample(&logits, 0.9, 0.5),
+        1,
+        "a large max logit must still pick the argmax; `v + max_val` overflows \
+         the exponent to inf, making every probability NaN"
+    );
+}
+
+#[test]
+fn test_top_p_softmax_centres_on_the_max_like_temperature_does() {
+    // Same `(v - max_val)` exponent as `temperature_sample`, reached through
+    // `top_p_sample`. The `v + max_val` rewrite is caught by the overflow test
+    // above; `v / max_val` is bounded, never overflows, and only shifts the
+    // distribution — so killing it needs a threshold that lands between the
+    // two CUMULATIVE sums.
+    //
+    // Probed on the real implementation rather than derived. For
+    // logits [1.21, 2.31, -3.25] the descending order is indexed [1, 0, 2]:
+    //   correct   probs [0.748, 0.249, 0.003] -> cumulative [0.748, 0.997, 1.0]
+    //   `v / max` probs [0.584, 0.363, 0.053] -> cumulative [0.584, 0.947, 1.0]
+    // Threshold 0.6 sits between the first cumulative entries, so the correct
+    // run picks descending slot 0 (token 1) and the mutant picks slot 1
+    // (token 0).
+    let logits = [1.21f32, 2.31, -3.25];
+    assert_eq!(
+        top_p_sample(&logits, 0.99, 0.6),
+        1,
+        "the nucleus must be centred on the max logit; dividing by it moves \
+         mass onto token 0 and flips the draw"
+    );
+}
