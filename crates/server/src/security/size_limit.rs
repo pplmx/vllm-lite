@@ -60,6 +60,8 @@ async fn size_limit_413_envelope(request: Request, next: Next) -> Response {
             "invalid_request_error",
             "request_too_large",
         ))
+        // invariant: `ErrorResponse` is a plain struct of owned strings, so
+        // `serde_json::to_string` cannot fail for it.
         .expect("ErrorResponse always serializes");
         let mut rewritten = builder
             // invariant: a Response with a static string body cannot fail to build.
@@ -70,6 +72,10 @@ async fn size_limit_413_envelope(request: Request, next: Next) -> Response {
         // replaces) makes application/json the sole content-type.
         rewritten
             .headers_mut()
+            // invariant: `"application/json"` is a valid `HeaderValue` — it is
+            // a static ASCII string with no bytes a header value rejects, so
+            // `parse()` cannot fail here (same class as the `Body::from`
+            // unwrap above).
             .insert(CONTENT_TYPE, "application/json".parse().unwrap());
         rewritten
     } else {

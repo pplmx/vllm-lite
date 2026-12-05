@@ -507,6 +507,8 @@ pub async fn auth_middleware(
                     "invalid_request_error",
                     "request_too_large",
                 ))
+                // invariant: `ErrorResponse` is a plain struct of owned
+                // strings, so `serde_json::to_string` cannot fail for it.
                 .expect("ErrorResponse always serializes"),
             ))
             // invariant: a `Response` with a static string body cannot fail to build.
@@ -571,6 +573,8 @@ pub async fn auth_middleware(
                         "rate_limit_exceeded",
                         "rate_limit_exceeded",
                     ))
+                    // invariant: `ErrorResponse` is a plain struct of owned
+                    // strings, so `serde_json::to_string` cannot fail for it.
                     .expect("ErrorResponse always serializes"),
                 ))
                 // invariant: a `Response` with a static string body cannot fail to build.
@@ -590,6 +594,8 @@ pub async fn auth_middleware(
                         "invalid_request_error",
                         "invalid_api_key",
                     ))
+                    // invariant: `ErrorResponse` is a plain struct of owned
+                    // strings, so `serde_json::to_string` cannot fail for it.
                     .expect("ErrorResponse always serializes"),
                 ))
                 // invariant: a `Response` with a static string body cannot fail to build.
