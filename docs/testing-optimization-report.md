@@ -160,12 +160,18 @@ cargo test --workspace -- --ignored
 # 单个 crate
 cargo test -p vllm-core
 
-# 特定测试
-cargo test -p vllm-core test_scheduler_add_request
+# 特定测试（名字必须真实存在，见下方警告）
+cargo test -p vllm-core test_engine_add_request
 
 # 带输出运行
 cargo test -p vllm-core -- --nocapture
 ```
+
+> ⚠️ **测试名过滤失效时不会报错**：`cargo test -p <crate> <name>` 在没有任何
+> 用例匹配时输出 `running 0 tests` / `test result: ok. 0 passed`，**退出码仍是
+> 0**。把测试名写错（或引用了已被重命名/删除的用例）会看起来像"跑过了并且通过"。
+> 运行后请确认输出里的 `N passed` 非零；本节的示例名
+> `test_engine_add_request` 是当前真实存在的用例。
 
 ## 持续优化建议
 
