@@ -428,33 +428,33 @@ mod tests {
 
     #[test]
     fn boundary_ratio_values_accepted() {
-        // 0.0 and 1.0 are the boundaries — they should be accepted.
-        let _ = SchedulerConfig::new(
-            256,
-            4096,
-            10,
-            true,
-            512,
-            0.0,
-            false,
-            true,
-            1,
-            256,
-            SequencePackingConfig::default(),
-        );
-        let _ = SchedulerConfig::new(
-            256,
-            4096,
-            10,
-            true,
-            512,
-            1.0,
-            false,
-            true,
-            1,
-            256,
-            SequencePackingConfig::default(),
-        );
+        // 0.0 and 1.0 are the boundaries — they must be ACCEPTED (the
+        // `new_panics_*` siblings cover the rejected side). Capturing the
+        // config and asserting the ratio round-trips is what makes this fail
+        // if the validation range silently narrows: a bare `let _ =` call
+        // only fails on panic, so tightening `0.0 < r < 1.0` to `0.5 <= r`
+        // would have left it green.
+        for ratio in [0.0, 1.0] {
+            let cfg = SchedulerConfig::new(
+                256,
+                4096,
+                10,
+                true,
+                512,
+                ratio,
+                false,
+                true,
+                1,
+                256,
+                SequencePackingConfig::default(),
+            );
+            assert!(
+                (cfg.decode_preference_ratio - ratio).abs() < f32::EPSILON,
+                "boundary ratio {ratio} must be accepted and stored verbatim, \
+                 got {}",
+                cfg.decode_preference_ratio
+            );
+        }
     }
 
     #[test]

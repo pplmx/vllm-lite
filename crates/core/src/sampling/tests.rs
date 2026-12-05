@@ -339,7 +339,18 @@ fn test_sample_batch_greedy() {
 fn test_sample_batch_temperature_and_top_p() {
     let logits = vec![vec![0.1, 0.9], vec![0.5, 0.5]];
     let seen = vec![vec![], vec![]];
-    let _result = sample_batch(&logits, 0.5, 0.8, 0, 1.0, &seen);
+    let result = sample_batch(&logits, 0.5, 0.8, 0, 1.0, &seen);
+    // One token per row, each a valid index into its own row. This used to
+    // discard the result entirely, so the test only failed if sampling
+    // panicked — a changed signature or an empty return would not have shown.
+    assert_eq!(result.len(), logits.len(), "one token per input row");
+    for (row, &token) in result.iter().enumerate() {
+        assert!(
+            (token as usize) < logits[row].len(),
+            "row {row} sampled token {token} must index into a {} -wide row",
+            logits[row].len()
+        );
+    }
 }
 
 #[test]

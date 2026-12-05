@@ -30,10 +30,47 @@ fn test_packing_disabled_returns_single_batch() {
     engine.add_request(Request::new(0, vec![1; 100], 10));
     engine.add_request(Request::new(0, vec![1; 200], 10));
 
-    let _batch = engine.build_batch();
+    let batch = engine.build_batch();
 
-    // Batch should still be valid
-    // Note: build_batch may not return 2 seqs if they're not ready yet
+    // The batch's per-sequence vectors must stay PARALLEL and the same length.
+    // This used to discard the batch (`let _batch =`) with a comment saying it
+    // "should still be valid" — which no assertion checked, so the test could
+    // only fail on panic. A composition bug that dropped an entry from one
+    // vector but not the others would have gone unnoticed and surfaced later
+    // as an index panic inside the model forward.
+    assert_eq!(
+        batch.input_tokens.len(),
+        batch.seq_ids.len(),
+        "input_tokens must have one entry per sequence"
+    );
+    assert_eq!(
+        batch.positions.len(),
+        batch.seq_ids.len(),
+        "positions parallel"
+    );
+    assert_eq!(
+        batch.kv_block_ids.len(),
+        batch.seq_ids.len(),
+        "kv_block_ids parallel"
+    );
+    assert_eq!(
+        batch.num_computed_tokens.len(),
+        batch.seq_ids.len(),
+        "num_computed_tokens parallel"
+    );
+    assert_eq!(
+        batch.is_prefill.len(),
+        batch.seq_ids.len(),
+        "is_prefill parallel"
+    );
+
+    // And it must actually have admitted something: two requests were queued
+    // and nothing else consumed them, so an empty batch here means composition
+    // silently dropped both.
+    assert!(
+        !batch.seq_ids.is_empty(),
+        "two queued requests must produce a non-empty batch on the first build"
+    );
 }
 
 #[test]
