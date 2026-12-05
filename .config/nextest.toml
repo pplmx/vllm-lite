@@ -91,6 +91,60 @@ slow-timeout = { period = "60s", terminate-after = 2 }
 filter = 'test(~test_llama_block)'
 retries = { backoff = "exponential", count = 2, delay = "2s" }
 
+# Tests that create a REAL CUDA context.
+#
+# `vllm_testing::gpu_device()` and `gpu_or_cpu()` both call
+# `Device::cuda_if_available(0)`, which builds a CUDA context, initialises
+# cuBLAS, and allocates. nextest runs one PROCESS PER TEST with no cap by
+# default, so the whole suite can ask for dozens of contexts at once. On a
+# shared box where a neighbour already holds most of the card the requests
+# lose the race and the test dies INSIDE the helper:
+#
+#   CUDA device must be available for gpu_device() tests:
+#   DriverError(CUDA_ERROR_OUT_OF_MEMORY, "out of memory")
+#   CUDA device must be available for gpu_device() tests:
+#   CublasError(CUBLAS_STATUS_ALLOC_FAILED)
+#
+# Neither message describes a test bug, but both read like one.
+#
+# Measured on the dev container (8x A100-80GB, ~78 of 82 GiB already used on
+# every card by an unrelated workload): 3 of 4 whole-workspace runs failed at
+# default parallelism; 6 consecutive `-j 4` runs passed 2705/2705. Capping only
+# the `vllm-model` tests whose names mention `cuda` was NOT enough — it missed
+# `gpu_or_cpu()` callers such as `kv_cache_batch` and `logits`, which failed
+# with the same OOM. The filter below is by BINARY, over every `vllm-model`
+# target that calls a device helper (verified with
+# `grep -rl 'gpu_or_cpu\|gpu_device\|device_only_cuda' crates/model/`).
+#
+# The `cuda_graph` unit tests are deliberately absent: they use a MockTensor
+# and never touch a device despite their names.
+[[profile.default.overrides]]
+filter = '''
+    package(vllm-model) and (
+        binary(gqa_shape_tests)
+        or binary(kv_cache_batch)
+        or binary(logits)
+        or binary(qwen3_rope)
+        or binary(ssm_optimization_tests)
+        or binary(cuda_multi_gpu)
+        or binary(cuda_multi_gpu_inference)
+        or test(~test_gqa_attention_forward_output_shape_cuda)
+        or test(~test_gqa_attention_forward_matches_cpu_cuda)
+        or test(~test_mla_attention_forward_cuda)
+        or test(~test_mla_attention_forward_matches_cpu_cuda)
+        or test(~fused_attention_layer_cuda)
+        or test(~fused_mlp_layer_cuda)
+        or test(~fused_attention_layer_multi_batch_cuda)
+    )
+'''
+test-group = 'kernel-tests'
+# Retry: the dominant failure is CONTEXT CREATION losing a race for a near-full
+# card, not a logic error. With the cap alone the rate fell from 3-of-4 runs
+# failing to 1-of-12, but did not reach zero while a neighbour holds 78 of the
+# 82 GiB. A retry fits exactly this shape: the assertion is untouched, and a
+# real logic bug fails every attempt. The CI profile already defaults to 3.
+retries = { backoff = "fixed", count = 2, delay = "2s" }
+
 [test-groups]
 # Group heavy tests to limit concurrency
 heavy-model-tests = { max-threads = 2 }
