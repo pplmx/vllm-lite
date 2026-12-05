@@ -315,11 +315,31 @@ derives `Default` over a single `config: SpeculationConfig` field whose own
 
 ### `routing/hash_router.rs:94` — `hash % len` → `hash + len`
 
-The probe start is `(hash % len) as usize`, and the walk is
-`(start + offset) % len`. Replacing the FIRST `%` with `+` leaves
-`((hash + len) % len)`, which is `hash % len` by definition of the modulus, so
-the probe order is identical for every key. The `/` variant of the same line is
-NOT equivalent and is killed by `cache_probe_starts_at_hash_modulo_node_count`.
+**Registered as reachable-but-unobservable, not as an equivalence.** The
+distinction matters, and an earlier version of this entry got it wrong.
+
+The residues agree: replacing the first `%` with `+` leaves
+`((hash + len) % len)`, which is `hash % len`, so the probe order is identical
+for every key. What that reasoning missed is overflow. `hash_key` is a
+`DefaultHasher` over an arbitrary string, so `hash` ranges over the whole
+`u64`, and `hash + len` overflows. In a debug build (overflow checks on, which
+is how the suite runs) any key hashing within `len` of `u64::MAX` panics with
+"attempt to add with overflow". The original is a total function; the mutant
+is not.
+
+Measured, not assumed: removing the exclusion and scanning the file with
+`--no-config` gives 30 mutants, 1 missed, 29 caught — it does survive the full
+suite. It is excluded because the window is `len / 2^64` per call (~1.6e-19 for
+a handful of nodes) and `route` takes a `&str`, so no test can construct a key
+with a chosen hash. Its sibling `route_by_prompt_hash` takes the hash directly
+and therefore CAN test this — it has `route_by_prompt_hash(u64::MAX)` for
+exactly that reason. A test that probes generated keys cannot hit the window; I
+wrote one, confirmed it passed on both the original and the mutant, and removed
+it rather than keep something that looks like coverage.
+
+Revisit if the node count grows near `2^63` (the window becomes material) or if
+`hash_key` ever takes an attacker-influenced length. `hash % len` stays correct
+either way.
 
 ### `tracing_init.rs:116` — `Drop for OtlpGuard` → `()`
 

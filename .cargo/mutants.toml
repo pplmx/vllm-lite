@@ -162,8 +162,26 @@ exclude_re = [
   # counting `SpanProcessor`).
   'tracing_init\.rs:116:9: replace <impl Drop for OtlpGuard>::drop with \(\)',
 
-  # `(hash % len)` -> `(hash + len)` is the same residue; the walk re-applies
-  # `% len`, so the probe order is identical.
+  # `(hash % len)` -> `(hash + len)`: NOT numerically equivalent, despite what
+  # this entry used to claim. The residues agree, and the probe re-applies
+  # `% len`, so the walk order is identical — but `hash` is a DefaultHasher
+  # over an arbitrary string and ranges over the whole `u64`, so `hash + len`
+  # overflows and panics ("attempt to add with overflow") in a debug build for
+  # any key hashing within `len` of `u64::MAX`. The original is total; the
+  # mutant is not.
+  #
+  # It is excluded because the input is astronomically improbable rather than
+  # impossible: `len` is the node count (a handful), so the overflow window is
+  # ~len/2^64 ≈ 1.6e-19 per call. No test can construct a key with a chosen
+  # hash, so no test can kill this. Measured: with the exclusion removed the
+  # mutant survives the full suite (`--no-config` scan: 1 missed, 29 caught).
+  #
+  # This is the "reachable but effectively unobservable" class, not the
+  # "identical behaviour" class — see docs/mutation-equivalents.md. If a
+  # caller ever feeds `hash_key` a value derived from an attacker-controlled
+  # length or the node count ever grows large, revisit it: the safe spelling
+  # is `hash % len` (or `wrapping_add`), and `len` near `2^63` would make the
+  # window material.
   'hash_router\.rs:94:31: replace % with \+ in HashRouter::route',
 
   # `compose` routes to `compose_prefill_with_packing`, whose whole body is
