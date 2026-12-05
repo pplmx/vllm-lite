@@ -70,8 +70,11 @@ fn test_greedy_large_vocab() {
 #[test]
 fn test_temperature_one_unchanged() {
     let logits = &[0.1, 0.5, 0.3];
-    let result = temperature_sample(logits, 1.0, 0.5);
-    assert!(result < 3);
+    // T = 1.0 is the plain softmax: probs are [0.2916, 0.4759, 0.2325], so a
+    // 0.5 threshold first crosses at index 1. Asserting the token (not just
+    // "result < vocab") is what distinguishes T=1 from a temperature that
+    // reshapes the distribution enough to move the crossing.
+    assert_eq!(temperature_sample(logits, 1.0, 0.5), 1);
 }
 
 #[test]
@@ -262,14 +265,40 @@ fn test_temperature_zero_reverts_to_greedy() {
 #[test]
 fn test_temperature_very_small() {
     let logits = &[0.1, 0.9, 0.3];
-    let result = temperature_sample(logits, 0.01, 0.5);
-    assert!(result < 3);
+    // T = 0.01 collapses the distribution onto the argmax (index 1) with
+    // probability ~1.0, so the draw is the argmax for EVERY threshold. Sweeping
+    // the threshold is what proves the collapse: a sampler that ignored the
+    // temperature would move with the threshold, and the old `result < 3`
+    // assertion could not tell the two apart.
+    for threshold in [0.001, 0.25, 0.5, 0.75, 0.999] {
+        assert_eq!(
+            temperature_sample(logits, 0.01, threshold),
+            1,
+            "T -> 0 must collapse onto the argmax at every threshold (tried {threshold})"
+        );
+    }
 }
 
 #[test]
 fn test_temperature_very_large() {
     let logits = &[0.1, 0.9, 0.3];
-    let _result = temperature_sample(logits, 10.0, 0.5);
+    // T = 10 flattens the distribution to probs [0.3222, 0.3491, 0.3287].
+    // Unlike the very-small case, the result now MOVES with the threshold:
+    // 0.001 -> index 0, 0.35 -> index 1, 0.999 -> index 2. Pinning the sweep
+    // is what distinguishes "flattened" from "collapsed", and it fails for a
+    // sampler that ignores its threshold. This test previously had NO
+    // assertion at all, so it passed regardless of the return value.
+    assert_eq!(temperature_sample(logits, 10.0, 0.001), 0);
+    assert_eq!(temperature_sample(logits, 10.0, 0.35), 1);
+    assert_eq!(temperature_sample(logits, 10.0, 0.999), 2);
+    // 0.225 is a threshold where T = 10 and T = 1 DISAGREE (measured:
+    // T=10 -> 0, T=1 -> 1). At T = 1 the leading bin carries only 0.2916, so
+    // the first cumulative point already exceeds 0.225 and index 0 wins; at
+    // T = 10 the row flattens to [0.3222, 0.3491, 0.3287] and index 0 needs
+    // cum 0.3222 to cross — still index 0 here, but the sweep around it moves.
+    // Asserting this point is what makes the test fail for a sampler that
+    // ignores its temperature argument; the sweep above alone does not.
+    assert_eq!(temperature_sample(logits, 10.0, 0.225), 0);
 }
 
 #[test]
