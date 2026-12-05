@@ -316,7 +316,7 @@ entries were verified unchanged against their floors:
 
 | Matrix entry           | Features |   Score | Floor | Verdict |
 | ---------------------- | -------- | ------: | ----: | ------- |
-| `sampling.rs`          | default  |  84.14% |    40 | pass    |
+| `sampling.rs`          | default  |  87.95% |    40 | pass    |
 | `scheduler/policy`     | default  | 100.00% |    95 | pass    |
 | `engine/cuda_graph.rs` | all      |  66.67% |    60 | pass    |
 | `engine/spec_dispatch` | default  | 100.00% |    75 | pass    |
@@ -325,9 +325,16 @@ Re-measured 2026-12-06 with the runner the workflow actually uses. Every entry
 still clears its floor, and **all four report `timeout=0`** — the `nextest`
 runner plus the 120s budget turned the hang class below into ordinary verdicts,
 so the conservative score no longer carries that penalty. `sampling.rs` moves
-83.26% -> 84.14% because two of its former survivors were measured and
-registered as equivalences (`sampling.rs:672:30`, `718:22`); `82.26`'s remainder
-is the RNG-sensitive set described under "Unstable verdicts".
+83.26% -> 87.95% (27 survivors on 231 mutants), in two steps: two survivors
+were measured and registered as equivalences (`sampling.rs:672:30`, `718:22`),
+and five more were killed by tests once it turned out they were NOT random at
+all — `temperature_sample` / `top_p_sample` / `top_k_sample` take an explicit
+`random_threshold`, so their mutants are fully deterministic. See
+"Deterministic helpers, not RNG" below.
+
+The 27 that remain really are the RNG-sensitive set described under "Unstable
+verdicts": every one sits in `sample_one_with_params` or an `apply_*` helper it
+calls from there.
 
 The feature value is matched with a `case`, so a typo exits 2 instead of
 silently running the default-feature scan — which would reproduce the bug while
@@ -401,6 +408,29 @@ state the two-term form while the code computed the three-term one, so the
 documented and enforced numbers could disagree.
 
 ## See also
+
+### Deterministic helpers, not RNG
+
+"`sampling.rs` survivors are RNG noise" is a story that covered 13 mutants it
+did not explain. `temperature_sample`, `top_p_sample` and `top_k_sample` all
+take the random draw as an ARGUMENT (`random_threshold: f32`); the RNG lives
+only in `sample_one_with_params`, which rolls it and calls them. So those
+functions are as deterministic as `greedy_sample`, and a survivor there is a
+test gap until proven otherwise.
+
+They survived for a narrower reason: every test picked a fixture where the
+mutated expression happened to yield the same TOKEN, and asserted only that
+token. Three shapes recur, and each needs a different assertion:
+
+| Shape                                     | Why the old fixture could not see it                                                                                                                                                         |
+| ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `len() - 1` on a fallback index           | Needs the fallback path at all (`random_threshold > 1.0`), which no test entered. `try_from` accepts the resulting `len`, so the defect is a silent out-of-vocabulary id, not a panic.       |
+| `probs.len() - 1` where `probs` truncated | The `/1` rewrite yields `probs.len()`, which is IN BOUNDS because truncation made `probs` shorter than `indexed`. Asserting "in range" passes; only the exact token catches it.              |
+| `(v - max_val).exp()`                     | `+` is softmax-shift-invariant in exact arithmetic and only breaks via f32 overflow above ~88.7; `/` shifts mass without overflowing. Killing them needs thresholds between cumulative sums. |
+
+Probe the thresholds out of the real implementation instead of deriving them:
+two attempts at the `v / max_val` fixture passed against the mutant because the
+guessed threshold landed on the same descending slot under both distributions.
 
 ### Unstable verdicts: proptest + an RNG-backed sampler
 
