@@ -135,6 +135,20 @@ jobs:
               sys.exit(1)
           "
 
+      # Same cache-then-install pair the nightly mutation workflow uses
+      # (`.github/workflows/mutation-nightly.yml`), so a cold `cargo install`
+      # of cargo-mutants (minutes) is paid once per key, not once per PR.
+      - name: Cache cargo-mutants binary
+        id: cargo-mutants-cache
+        uses: actions/cache@v6
+        with:
+          path: ~/.cargo/bin/cargo-mutants
+          key: cargo-mutants-27.1.0-${{ runner.os }}
+
+      - name: Install cargo-mutants (if not cached)
+        if: steps.cargo-mutants-cache.outputs.cache-hit != 'true'
+        run: cargo install cargo-mutants --version "^27" --locked
+
       - name: Mutation exclusion rot check
         # `.cargo/mutants.toml`'s `exclude_re` patterns are LINE-ANCHORED on
         # purpose: if a refactor moves the code, the pattern must stop matching
@@ -149,7 +163,27 @@ jobs:
         # `cargo mutants --list` per distinct source file in the patterns.
         # Bundled with the doc-coverage gate because both live in the same
         # "documentation/tooling honesty" bucket.
-        run: python3 scripts/check_mutant_exclusions.py
+        #
+        # cargo-mutants is NOT part of the toolchain, so it has to be installed
+        # first; the script now exits 2 with the real cause if it is missing
+        # (it used to report all 52 exclusions as STALE instead).
+        run: |
+          if ! command -v cargo-mutants >/dev/null 2>&1; then
+            echo "::error::cargo-mutants missing — the cache step above did not restore it"
+            exit 1
+          fi
+          cargo mutants --version
+          python3 scripts/check_mutant_exclusions.py
+
+      - name: Mutation exclusion checker self-test
+        # Guards the guard: the checker's own failure modes are what matter
+        # here. When `cargo mutants --list` did not exist it read the empty
+        # stdout as "no mutants in this file" and printed 52 STALE verdicts
+        # with the real cause absent. These tests pin the diagnosis (exit 2,
+        # the failed command named, the subprocess stderr surfaced) and that a
+        # failed listing never yields STALE lines. Sub-second; runs on the
+        # real tree plus a temporary fake-cargo directory.
+        run: python3 scripts/test_check_mutant_exclusions.py
 
       - name: Mutation score gate self-test
         # `scripts/check_mutation_score.sh` decides the nightly mutation job's

@@ -95,9 +95,35 @@ def main() -> int:
                     ],
                     capture_output=True,
                     text=True,
+                    check=False,
                 )
+                # A FAILED listing must not be read as "this file has no
+                # mutants". `cargo mutants` is not part of the toolchain —
+                # a fresh runner that has not installed it exits 101 with
+                # "no such command: `mutants`", and this script then reported
+                # every exclusion in the file as STALE. Measured: 52 of 52,
+                # with the real cause nowhere in the output. Exit 2 with the
+                # actual stderr instead, so the fix ("install cargo-mutants")
+                # is obvious from the log.
+                if completed.returncode != 0:
+                    print(
+                        f"ERROR      `cargo mutants --list` failed for {source} "
+                        f"(exit {completed.returncode})",
+                        file=sys.stderr,
+                    )
+                    if completed.stderr.strip():
+                        print(completed.stderr.strip(), file=sys.stderr)
+                    return 2
                 if completed.stdout.strip():
-                    records.extend(json.loads(completed.stdout))
+                    try:
+                        records.extend(json.loads(completed.stdout))
+                    except json.JSONDecodeError as exc:
+                        print(
+                            f"ERROR      `cargo mutants --list` emitted "
+                            f"unparsable JSON for {source}: {exc}",
+                            file=sys.stderr,
+                        )
+                        return 2
             listed[basename] = records
 
         regex = re.compile(pattern)

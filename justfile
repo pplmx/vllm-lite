@@ -457,6 +457,11 @@ mutants-score:
 mutants-score-test:
     @bash scripts/test_check_mutation_score.sh
 
+# Test the exclusion-rot checker: verify it diagnoses a missing
+# `cargo-mutants` instead of reporting every exclusion as STALE.
+mutants-exclusions-test:
+    @python3 scripts/test_check_mutant_exclusions.py
+
 # Run mutation scan with baseline regression check (used in CI / pre-merge).
 # Usage: `just mutants-ci MODULE BASELINE_PCT`
 # Example: `just mutants-ci scheduler 99.5`
