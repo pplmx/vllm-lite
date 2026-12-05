@@ -316,7 +316,7 @@ entries were verified unchanged against their floors:
 
 | Matrix entry           | Features |   Score | Floor | Verdict |
 | ---------------------- | -------- | ------: | ----: | ------- |
-| `sampling.rs`          | default  |  87.95% |    40 | pass    |
+| `sampling.rs`          | default  |  88.89% |    40 | pass    |
 | `scheduler/policy`     | default  | 100.00% |    95 | pass    |
 | `engine/cuda_graph.rs` | all      |  66.67% |    60 | pass    |
 | `engine/spec_dispatch` | default  | 100.00% |    75 | pass    |
@@ -325,14 +325,14 @@ Re-measured 2026-12-06 with the runner the workflow actually uses. Every entry
 still clears its floor, and **all four report `timeout=0`** — the `nextest`
 runner plus the 120s budget turned the hang class below into ordinary verdicts,
 so the conservative score no longer carries that penalty. `sampling.rs` moves
-83.26% -> 87.95% (27 survivors on 231 mutants), in two steps: two survivors
-were measured and registered as equivalences (`sampling.rs:672:30`, `718:22`),
-and five more were killed by tests once it turned out they were NOT random at
-all — `temperature_sample` / `top_p_sample` / `top_k_sample` take an explicit
-`random_threshold`, so their mutants are fully deterministic. See
-"Deterministic helpers, not RNG" below.
+83.26% -> 88.89% (25 survivors on 232 mutants): five were killed by tests once
+it turned out they were NOT random at all — `temperature_sample` /
+`top_p_sample` / `top_k_sample` take an explicit `random_threshold`, so their
+mutants are fully deterministic (see "Deterministic helpers, not RNG" below) —
+and two more surfaced when a bad exclusion was removed (see "Exclusions are per
+mutant, not per line").
 
-The 27 that remain really are the RNG-sensitive set described under "Unstable
+The 25 that remain really are the RNG-sensitive set described under "Unstable
 verdicts": every one sits in `sample_one_with_params` or an `apply_*` helper it
 calls from there.
 
@@ -408,6 +408,34 @@ state the two-term form while the code computed the three-term one, so the
 documented and enforced numbers could disagree.
 
 ## See also
+
+### Exclusions are per mutant, not per line
+
+`.cargo/mutants.toml` patterns are matched against a mutant's full name, which
+carries the rewrite (`...:672:30: replace < with <= in apply_repeat_penalty`).
+One source line can produce SEVERAL mutants, and excluding one says nothing
+about its siblings.
+
+That distinction cost a real survivor. Two patterns were added for
+`sampling.rs` guards with the RIGHT line:col and the WRONG rewrite — and since
+`check_mutant_exclusions.py` only verified "this pattern matches exactly one
+real mutant", both reported `ok` while the mutants that actually survived went
+unmentioned:
+
+| Site     | Rewrites                                     | Excluded  | Actually surviving |
+| -------- | -------------------------------------------- | --------- | ------------------ |
+| `672:30` | `< -> ==`, `< -> >`, `< -> <=`               | `<=`      | `< -> ==`          |
+| `718:22` | `< -> ==`, `< -> >`, `< -> <=`               | `==`      | `< -> <=`          |
+
+Removing them and writing a test for each boundary raised the score from
+86.2% to 88.89% — the exclusions had been suppressing live coverage, which is
+the one thing an exclusion must never do.
+
+The checker now prints, under every `ok`, the other mutants at the same
+`path:line:col` that are not excluded. Those notes are informational: a site
+with siblings usually SHOULD have one excluded and the rest caught, and the
+note exists so each sibling gets an explicit verdict instead of inheriting an
+assumption from its neighbour.
 
 ### Deterministic helpers, not RNG
 
