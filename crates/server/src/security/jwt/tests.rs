@@ -172,13 +172,18 @@ fn test_validate_rejects_invalid_issuer() {
 
     let validator = JwtValidator::new(config_secret(secret));
     let err = validator.validate(&token).expect_err("wrong iss must fail");
-    assert!(
-        matches!(
-            err,
-            JwtError::InvalidIssuer(_) | JwtError::SignatureVerification(_)
+    // Exact variant, not `A | B`. Accepting `SignatureVerification` as well
+    // defeated the point: `cargo mutants` deleting the `InvalidIssuer` match
+    // arm lets the error fall through to the catch-all, which this test then
+    // accepted. Callers branch on this variant to tell "token came from
+    // another issuer" apart from "the signature is bad".
+    match err {
+        JwtError::InvalidIssuer(ref detail) => assert!(
+            detail.contains("vllm-test"),
+            "the error must name the CONFIGURED issuer, got {detail:?}"
         ),
-        "unexpected error: {err:?}"
-    );
+        other => panic!("wrong issuer must yield InvalidIssuer, got {other:?}"),
+    }
 }
 
 #[test]
@@ -199,13 +204,17 @@ fn test_validate_rejects_invalid_audience() {
 
     let validator = JwtValidator::new(config_secret(secret));
     let err = validator.validate(&token).expect_err("wrong aud must fail");
-    assert!(
-        matches!(
-            err,
-            JwtError::InvalidIssuer(_) | JwtError::SignatureVerification(_)
+    // See `test_validate_rejects_invalid_issuer`: the alternation hid the
+    // deleted-match-arm mutant. `validate` maps a bad audience to
+    // `InvalidIssuer(<configured audience>)`, so the payload carries the
+    // CONFIGURED audience, not the one from the token.
+    match err {
+        JwtError::InvalidIssuer(ref detail) => assert!(
+            detail.contains("vllm-test-api"),
+            "the error must name the CONFIGURED audience, got {detail:?}"
         ),
-        "unexpected error: {err:?}"
-    );
+        other => panic!("wrong audience must yield InvalidIssuer, got {other:?}"),
+    }
 }
 
 #[test]
