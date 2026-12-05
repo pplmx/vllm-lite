@@ -316,7 +316,7 @@ entries were verified unchanged against their floors:
 
 | Matrix entry           | Features |   Score | Floor | Verdict |
 | ---------------------- | -------- | ------: | ----: | ------- |
-| `sampling.rs`          | default  |  88.89% |    40 | pass    |
+| `sampling.rs`          | default  |  92.24% |    40 | pass    |
 | `scheduler/policy`     | default  | 100.00% |    95 | pass    |
 | `engine/cuda_graph.rs` | all      |  66.67% |    60 | pass    |
 | `engine/spec_dispatch` | default  | 100.00% |    75 | pass    |
@@ -325,16 +325,22 @@ Re-measured 2026-12-06 with the runner the workflow actually uses. Every entry
 still clears its floor, and **all four report `timeout=0`** — the `nextest`
 runner plus the 120s budget turned the hang class below into ordinary verdicts,
 so the conservative score no longer carries that penalty. `sampling.rs` moves
-83.26% -> 88.89% (25 survivors on 232 mutants): five were killed by tests once
-it turned out they were NOT random at all — `temperature_sample` /
-`top_p_sample` / `top_k_sample` take an explicit `random_threshold`, so their
-mutants are fully deterministic (see "Deterministic helpers, not RNG" below) —
-and two more surfaced when a bad exclusion was removed (see "Exclusions are per
-mutant, not per line").
+83.26% -> 92.24% (17 survivors on 226 mutants). Every step was a test that
+should have existed:
 
-The 25 that remain really are the RNG-sensitive set described under "Unstable
-verdicts": every one sits in `sample_one_with_params` or an `apply_*` helper it
-calls from there.
+- five killed once it turned out they were NOT random at all —
+  `temperature_sample` / `top_p_sample` / `top_k_sample` take an explicit
+  `random_threshold` (see "Deterministic helpers, not RNG" below);
+- two surfaced when a bad exclusion was removed (see "Exclusions are per
+  mutant, not per line");
+- five more in `apply_*` helpers, including two `idx < logits.len()` bounds
+  that the `< -> <=` relaxation sends one past the end.
+
+The 17 that remain are the RNG-sensitive set described under "Unstable
+verdicts", and this is now checkable rather than assumed: after the fixes every
+survivor is in `sample_one_with_params`, the only function in the file that
+draws from the RNG. If a future scan reports one in an `apply_*` helper or a
+`*_sample` with a `random_threshold` parameter, it is a test gap.
 
 The feature value is matched with a `case`, so a typo exits 2 instead of
 silently running the default-feature scan — which would reproduce the bug while
