@@ -246,6 +246,35 @@ test gap, not an equivalence. `just mutants-cfg-pair FILE FEATURE` runs both and
 prints the survivors side by side — use it before concluding anything about a
 survivor in a file that carries a `cfg` pair.
 
+#### The same trap in CI: a floor that could never pass
+
+The nightly job's `engine/cuda_graph.rs` entry scanned under default features
+with a 50% floor. That scan measures **33.33%** (2 caught / 4 missed), so the
+job failed every night from the day the entry was added — the "50% floor until
+the first nightly run establishes a real baseline" comment assumed a first run
+that would tune the number, but the run just fails and never gets there.
+
+None of the four survivors was a gap. They sat at lines 29/56/78, all inside
+the `#[cfg(feature = "cuda-graph")]` copies that the default build compiles
+out. The same file under `--all-features` scores **66.67%** (4 caught / 2
+missed), where the two survivors are the `not(...)` stubs instead. The union is
+clean, so it is a scan-configuration bug, not a coverage problem.
+
+The workflow now carries an optional `features: all` matrix key that switches
+the scan to `--all-features`, and the floor is the measured 60. The other three
+entries were verified unchanged against their floors:
+
+| Matrix entry           | Features |   Score | Floor | Verdict |
+| ---------------------- | -------- | ------: | ----: | ------- |
+| `sampling.rs`          | default  |  83.26% |    40 | pass    |
+| `scheduler/policy`     | default  | 100.00% |    95 | pass    |
+| `engine/cuda_graph.rs` | all      |  66.67% |    60 | pass    |
+| `engine/spec_dispatch` | default  | 100.00% |    75 | pass    |
+
+The feature value is matched with a `case`, so a typo exits 2 instead of
+silently running the default-feature scan — which would reproduce the bug while
+looking like a score regression.
+
 ### Timeouts are a class, not gaps
 
 The 12 TIMEOUT verdicts in the latest scan are `+=` -> `*=` / `-=` loop-counter
