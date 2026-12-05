@@ -4,6 +4,17 @@ version = "0.1.0"
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
+# The package ships two binaries: `vllm-server` (the HTTP server, which is
+# what `cargo run -p vllm-server` is meant to start everywhere it appears in
+# README.md / OPERATIONS.md / the tutorials) and `vllm` (a maintenance CLI).
+# Without this key cargo refuses to pick:
+#
+#   error: `cargo run` could not determine which binary to run.
+#   available binaries: vllm, vllm-server
+#
+# so every documented start command failed as written. `--bin` still selects
+# `vllm` explicitly, which is how its own doc comment invokes it.
+default-run = "vllm-server"
 
 [lib]
 name = "vllm_server"

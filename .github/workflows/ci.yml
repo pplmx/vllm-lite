@@ -203,6 +203,20 @@ jobs:
         # line to read as a standalone summary. Sub-second, no compile.
         run: python3 scripts/check_justfile_descriptions.py
 
+      - name: Documented start command still runs
+        # README.md / OPERATIONS.md invoke `cargo run -p vllm-server` a dozen
+        # times. The package ships TWO binaries (`vllm-server` and `vllm`), so
+        # `cargo run` refused to pick one:
+        #
+        #   error: `cargo run` could not determine which binary to run.
+        #   available binaries: vllm, vllm-server
+        #
+        # i.e. the documented way to start the server did not work as written.
+        # `default-run` in crates/server/Cargo.toml fixes it; this step pins
+        # that it stays fixed. `--version` exercises argv parsing without
+        # binding a port or loading a model, so it is safe on a runner.
+        run: cargo run -q -p vllm-server -- --version
+
       - name: Security audit
         # Fail on warnings (matches `just audit`); RUSTSEC-2024-0436 (paste,
         # deep transitive via candle-core/gemm) is an accepted-risk INFO
