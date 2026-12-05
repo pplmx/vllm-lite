@@ -53,13 +53,19 @@ fn token_ids(sampled: &[vllm_traits::SampledToken]) -> Vec<vllm_traits::TokenId>
     sampled.iter().map(|s| s.token).collect()
 }
 
-/// True iff any token in the engine's `SampledToken` stream is a
-/// speculative-accepted **draft placeholder** — a token whose logprob
-/// was never actually computed (`dispatch.rs` emits it as
-/// `logprob = F32_NEG_INFINITY`, `top_logprobs = []` for accepted
-/// drafts, because computing a real logprob would require re-running
-/// the target forward pass at each accepted position; computed-logprob
-/// for speculative accepted tokens is deferred to a future iteration).
+/// True iff any token in the engine's `SampledToken` stream carries a
+/// **placeholder** logprob — a token whose logprob was never computed.
+///
+/// This is now a degenerate-input guard rather than the speculative-decoding
+/// path it was originally written for. `verify_draft_tokens_logits` used to
+/// emit accepted drafts as `logprob = NEG_INFINITY` on the theory that a real
+/// value "would require re-running the target forward pass"; it does not —
+/// the verification pass already has those logits, and the sampler that
+/// decides accept/reject already returns the logprob. Accepted drafts now
+/// carry their real value, so a client asking for `logprobs` gets them
+/// instead of a wholesale suppression. The remaining producer is the
+/// degenerate "target returned no logits" arm, where there is genuinely no
+/// distribution to report.
 ///
 /// The marker is a **non-finite logprob** — real sampled logprobs are
 /// always finite (log-softmax output), so `-INFINITY` cannot collide
@@ -110,8 +116,12 @@ fn build_chat_choice_logprobs(
     if req_logprobs != Some(true) {
         return None;
     }
-    // Speculative-accepted draft placeholders have no real logprob;
-    // suppress the whole logprobs payload rather than emit fabricated 0.0.
+    // Defensive: a token whose logprob was never computed is marked with a
+    // non-finite value. `verify_draft_tokens_logits` no longer emits such a
+    // marker for speculative-accepted drafts (they carry the real logprob
+    // now), so this should not fire on the normal path — it remains for the
+    // degenerate "target produced no logits" arm, where suppressing is still
+    // better than reporting a fabricated number.
     if contains_speculative_placeholder(sampled) {
         return None;
     }

@@ -557,12 +557,17 @@ fn test_build_chat_choice_role_is_assistant_and_logprobs_omitted_when_not_asked(
 
 #[test]
 fn test_chat_choice_logprobs_suppressed_when_speculative_placeholder_present() {
-    // A speculative-accepted draft token carries a placeholder
-    // `SampledToken` (`logprob = NEG_INFINITY`, empty `top_logprobs` —
-    // see `dispatch.rs`). The engine-side contract says the HTTP layer
-    // suppresses `logprobs` for any sequence containing one, so a
-    // fabricated value never reaches the client. Pin that both at the
+    // A token whose logprob was never computed is marked with a non-finite
+    // value, and the HTTP layer then suppresses `logprobs` for the whole
+    // sequence rather than emit a fabricated number. Pin that both at the
     // builder level and via `contains_speculative_placeholder`.
+    //
+    // Note this is now a DEFENSIVE path: `verify_draft_tokens_logits` no
+    // longer emits that marker for speculative-accepted drafts (they carry
+    // their real logprob, pinned by
+    // `engine::spec_dispatch::tests::accepted_drafts_carry_a_real_logprob_not_a_placeholder`).
+    // The trigger that remains is the degenerate "target returned no logits"
+    // arm, which is what this test still guards.
     let tokenizer = test_tokenizer();
     let real = chat_sampled(10, -1.5);
     let placeholder = vllm_traits::SampledToken {

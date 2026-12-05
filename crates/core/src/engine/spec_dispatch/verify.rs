@@ -40,17 +40,19 @@ impl crate::engine::Engine {
     ///
     /// **P36 v0.3 wire-type follow-up engine wire-through:** returns
     /// `Vec<(SeqId, SampledToken)>` instead of `Vec<(SeqId, TokenId)>`.
-    /// Speculative-accepted draft tokens carry a placeholder
-    /// `SampledToken` with `logprob = NEG_INFINITY` + `top_logprobs =
-    /// vec![]` (the logprob of an accepted draft would require
-    /// re-running the target forward pass at each accepted position,
-    /// which is non-trivial; computed-logprob for speculative accepted
-    /// tokens is deferred to a future iteration). The bonus token
-    /// (sampled by the verifier) carries the full `SampledToken` from
-    /// `sample_one_with_params`. The HTTP handler detects the
-    /// placeholder via a non-finite logprob
-    /// (`!logprob.is_finite()`) and suppresses `ChatChoice::logprobs`
-    /// output for any sequence containing one.
+    ///
+    /// Every token returned here — accepted draft, bonus, or the target's
+    /// own sample on a rejection — carries a REAL `logprob` computed under
+    /// the same post-filter distribution the regular (non-speculative) path
+    /// uses. The target's logits for each verification position are
+    /// produced by the verification forward pass itself and are already in
+    /// scope, so no extra forward is required. (Earlier versions emitted a
+    /// `NEG_INFINITY` placeholder for accepted drafts and made the HTTP
+    /// layer suppress `logprobs` wholesale for any sequence containing one.)
+    ///
+    /// The only remaining placeholder is the degenerate
+    /// "target returned no logits at all" arm, where there is genuinely no
+    /// distribution to report.
     pub(crate) fn verify_draft_tokens_logits(
         &self,
         batch: &Batch,
@@ -180,21 +182,32 @@ impl crate::engine::Engine {
                     break;
                 }
                 let pos_logits = &logits[offset..offset + vocab_size];
-                // Sample or argmax from target, then check draft match.
-                let target_token = sample_or_argmax(pos_logits, &params, &seen).token;
+                // ONE draw decides both outcomes and supplies the emitted
+                // token's logprob.
+                //
+                // This used to call `sample_or_argmax` twice: once for the
+                // accept/reject comparison and again to build the emitted
+                // `SampledToken` on the reject path. With `seed = None` each
+                // call reads the thread RNG, so the comparison and the
+                // emission used DIFFERENT draws (and the accepted path threw
+                // its draw away entirely, substituting a `NEG_INFINITY`
+                // placeholder logprob). Sampling once makes the decision and
+                // the emitted value consistent by construction, and gives
+                // accepted drafts the real logprob the target assigned to
+                // them at this position — the `pos_logits` for it were
+                // already in hand, so no re-forward is needed.
+                let sampled = sample_or_argmax(pos_logits, &params, &seen);
 
-                if target_token == draft_token {
-                    // Accepted draft — placeholder SampledToken (no
-                    // logprob info available without re-running
-                    // forward at this position; see function doc).
-                    results.push((*seq_id, placeholder_sampled(draft_token)));
+                if sampled.token == draft_token {
+                    // Accepted: the draft and the target agree here, so
+                    // `sampled` already carries this token with its true
+                    // logprob (and top-K alternatives when requested).
+                    results.push((*seq_id, sampled));
                     accepted += 1;
                     seen.push(draft_token);
                 } else {
-                    // Rejection — emit the sampled target token with
-                    // its full SampledToken (this position's logits
-                    // are available).
-                    results.push((*seq_id, sample_or_argmax(pos_logits, &params, &seen)));
+                    // Rejection — emit the target's own sample.
+                    results.push((*seq_id, sampled));
                     break;
                 }
             }

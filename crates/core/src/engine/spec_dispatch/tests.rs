@@ -1944,6 +1944,312 @@ fn verifier_prefill_accepts_drafts_at_position_after_prompt() {
     );
 }
 
+/// A REJECTED position must not emit the very token it just rejected.
+///
+/// The reject path used to call `sample_or_argmax` twice — once for the
+/// accept/reject comparison and again to build the emitted `SampledToken`.
+/// Each call reads the thread RNG when `seed` is `None`, so with a
+/// non-degenerate distribution the verdict and the emission could contradict
+/// each other: draw A says "this draft is wrong", draw B returns that same
+/// draft token, and the client receives a token the verifier had just
+/// declared unacceptable.
+///
+/// The invariant pinned here is the one that makes the two calls safe to
+/// merge: `accepted == 0` implies `emitted.token != draft_token`. A uniform
+/// distribution over three tokens (one of them the draft) makes both branches
+/// reachable on every run, so the old double-draw code trips this quickly.
+#[test]
+fn a_rejected_draft_is_never_emitted_as_the_output_token() {
+    /// Uniform logits over the first three tokens, so a temperature-1.0 draw
+    /// lands on the draft token roughly a third of the time.
+    #[derive(Clone)]
+    struct ThreeWayModel;
+
+    impl ModelBackend for ThreeWayModel {
+        fn forward(
+            &mut self,
+            seq_ids: &[SeqId],
+            _input_tokens: &[Vec<TokenId>],
+            _positions: &[Vec<usize>],
+            _kv_block_ids: &[Vec<usize>],
+            _num_computed_tokens: &[usize],
+            _is_prefill: &[bool],
+        ) -> ModelResult<BatchOutput> {
+            Ok(BatchOutput {
+                seq_ids: seq_ids.to_vec(),
+                next_tokens: seq_ids
+                    .iter()
+                    .map(|_| SampledToken {
+                        token: 0,
+                        logprob: 0.0,
+                        top_logprobs: vec![],
+                    })
+                    .collect(),
+            })
+        }
+
+        fn forward_logits(
+            &mut self,
+            _seq_ids: &[SeqId],
+            input_tokens: &[Vec<TokenId>],
+            _positions: &[Vec<usize>],
+            _kv_block_ids: &[Vec<usize>],
+            _num_computed_tokens: &[usize],
+            _is_prefill: &[bool],
+        ) -> ModelResult<Vec<Vec<f32>>> {
+            Ok(input_tokens
+                .iter()
+                .map(|tokens| {
+                    tokens
+                        .iter()
+                        .flat_map(|_| {
+                            let mut logits = vec![-50.0_f32; 8];
+                            // Tokens 1, 2, 3 carry all the mass.
+                            logits[1] = 0.0;
+                            logits[2] = 0.0;
+                            logits[3] = 0.0;
+                            logits
+                        })
+                        .collect()
+                })
+                .collect())
+        }
+
+        fn embed(
+            &mut self,
+            input_tokens: &[Vec<TokenId>],
+            _positions: &[Vec<usize>],
+        ) -> ModelResult<Vec<Vec<f32>>> {
+            Ok(input_tokens
+                .iter()
+                .map(|tokens| vec![0.0; tokens.len()])
+                .collect())
+        }
+
+        fn vocab_size(&self) -> usize {
+            8
+        }
+
+        fn num_layers(&self) -> usize {
+            1
+        }
+
+        fn num_heads(&self) -> usize {
+            1
+        }
+    }
+
+    let mut engine = Engine::new_boxed(Box::new(ThreeWayModel), None::<Box<dyn ModelBackend>>);
+    engine.enable_speculative();
+
+    let params = vllm_traits::SamplingParams::builder()
+        .with_temperature(1.0)
+        .with_top_p(1.0)
+        .with_seed_none()
+        .build();
+
+    let batch = vllm_traits::types::Batch {
+        seq_ids: vec![1],
+        input_tokens: vec![vec![10]],
+        positions: vec![vec![0]],
+        kv_block_ids: vec![vec![0]],
+        num_computed_tokens: vec![0],
+        is_prefill: vec![false],
+        sampling_params: vec![params],
+        phase: vllm_traits::BatchPhase::Decode,
+        total_tokens: 1,
+        max_seq_len: 8,
+    };
+    // The draft is one of the three tokens that carry mass, so it is genuinely
+    // contestable: some runs accept it, some reject it.
+    const DRAFT: TokenId = 2;
+    let drafts: Vec<Vec<TokenId>> = vec![vec![DRAFT]];
+
+    let mut saw_accept = false;
+    let mut saw_reject = false;
+    for _ in 0..200 {
+        let (verified, accepted) = engine
+            .verify_draft_tokens_logits(&batch, &drafts)
+            .expect("verify should succeed");
+        assert!(
+            !verified.is_empty(),
+            "at least the draft position is emitted"
+        );
+        if accepted[0] == 1 {
+            saw_accept = true;
+            assert_eq!(
+                verified[0].1.token, DRAFT,
+                "an accepted draft must be emitted as itself"
+            );
+        } else {
+            saw_reject = true;
+            assert_ne!(
+                verified[0].1.token, DRAFT,
+                "a REJECTED draft must not be emitted as the output token —                  that means the verdict and the emission came from different \
+                 RNG draws"
+            );
+        }
+        assert!(
+            verified[0].1.logprob.is_finite(),
+            "every emitted token carries a real logprob"
+        );
+    }
+    assert!(
+        saw_accept && saw_reject,
+        "fixture must exercise both branches (accept={saw_accept}, reject={saw_reject})"
+    );
+}
+
+/// Every token the verifier emits must carry a REAL logprob — including the
+/// drafts it ACCEPTS.
+///
+/// Accepted drafts used to be emitted as a placeholder
+/// (`logprob = NEG_INFINITY`, empty `top_logprobs`) on the theory that the
+/// value "would require re-running the target forward pass". It does not: the
+/// verification pass already produced the logits for this position, and the
+/// sampler that decides accept/reject already returns the logprob. The
+/// placeholder was thrown away information, and it had a visible cost — the
+/// HTTP layer suppresses `choices[].logprobs` entirely for any sequence
+/// containing one, so a client that asked for logprobs got NOTHING back
+/// whenever speculative decoding accepted a draft.
+///
+/// This pins `logprob.is_finite()` on every emitted entry, which is exactly
+/// the predicate `contains_speculative_placeholder` uses to decide
+/// suppression, so it fails if the placeholder ever comes back.
+#[test]
+fn accepted_drafts_carry_a_real_logprob_not_a_placeholder() {
+    #[derive(Clone)]
+    struct NextTokenModel {
+        vocab_size: usize,
+    }
+
+    impl ModelBackend for NextTokenModel {
+        fn forward(
+            &mut self,
+            seq_ids: &[SeqId],
+            _input_tokens: &[Vec<TokenId>],
+            _positions: &[Vec<usize>],
+            _kv_block_ids: &[Vec<usize>],
+            _num_computed_tokens: &[usize],
+            _is_prefill: &[bool],
+        ) -> ModelResult<BatchOutput> {
+            Ok(BatchOutput {
+                seq_ids: seq_ids.to_vec(),
+                next_tokens: seq_ids
+                    .iter()
+                    .map(|_| SampledToken {
+                        token: 0,
+                        logprob: 0.0,
+                        top_logprobs: vec![],
+                    })
+                    .collect(),
+            })
+        }
+
+        fn forward_logits(
+            &mut self,
+            _seq_ids: &[SeqId],
+            input_tokens: &[Vec<TokenId>],
+            _positions: &[Vec<usize>],
+            _kv_block_ids: &[Vec<usize>],
+            _num_computed_tokens: &[usize],
+            _is_prefill: &[bool],
+        ) -> ModelResult<Vec<Vec<f32>>> {
+            // Position p predicts input_tokens[p + 1]; the final position
+            // predicts 0.
+            let vocab = self.vocab_size;
+            Ok(input_tokens
+                .iter()
+                .map(|tokens| {
+                    tokens
+                        .iter()
+                        .enumerate()
+                        .flat_map(|(p, _)| {
+                            let mut logits = vec![-100.0_f32; vocab];
+                            let next = tokens.get(p + 1).copied().unwrap_or(0);
+                            logits[next as usize % vocab] = 0.0;
+                            logits
+                        })
+                        .collect()
+                })
+                .collect())
+        }
+
+        fn embed(
+            &mut self,
+            input_tokens: &[Vec<TokenId>],
+            _positions: &[Vec<usize>],
+        ) -> ModelResult<Vec<Vec<f32>>> {
+            Ok(input_tokens
+                .iter()
+                .map(|tokens| vec![0.0; tokens.len()])
+                .collect())
+        }
+
+        fn vocab_size(&self) -> usize {
+            self.vocab_size
+        }
+
+        fn num_layers(&self) -> usize {
+            1
+        }
+
+        fn num_heads(&self) -> usize {
+            1
+        }
+    }
+
+    let mut engine = EngineBuilder::new(Box::new(NextTokenModel { vocab_size: 64 }))
+        .with_num_kv_blocks(64)
+        .build();
+    engine.enable_speculative();
+
+    let batch = vllm_traits::types::Batch {
+        seq_ids: vec![1],
+        input_tokens: vec![vec![10, 20, 30]],
+        positions: vec![vec![0, 1, 2]],
+        kv_block_ids: vec![vec![0]],
+        num_computed_tokens: vec![0],
+        is_prefill: vec![true],
+        sampling_params: vec![vllm_traits::SamplingParams::default()],
+        phase: vllm_traits::BatchPhase::Prefill,
+        total_tokens: 3,
+        max_seq_len: 10,
+    };
+    let drafts: Vec<Vec<TokenId>> = vec![vec![40, 50]];
+
+    let (verified, accepted_counts) = engine
+        .verify_draft_tokens_logits(&batch, &drafts)
+        .expect("verify should succeed");
+    assert_eq!(
+        accepted_counts,
+        vec![2],
+        "fixture: both drafts are accepted"
+    );
+    assert_eq!(verified.len(), 3, "2 accepted drafts + 1 bonus");
+
+    for (i, (_, sampled)) in verified.iter().enumerate() {
+        assert!(
+            sampled.logprob.is_finite(),
+            "entry {i} (token {}) must carry a real logprob; a non-finite \
+             value is the placeholder marker that makes the HTTP layer drop \
+             choices[].logprobs for the whole sequence",
+            sampled.token
+        );
+    }
+
+    // The accepted drafts are the argmax at their positions, and the
+    // distribution there is concentrated, so the logprob is close to 0 but
+    // NOT exactly 0 (the -100 logits around it carry a little mass).
+    assert!(
+        verified[0].1.logprob > -1.0 && verified[1].1.logprob > -1.0,
+        "an accepted draft is the argmax here, so its logprob should be near \
+         zero; got {:?} and {:?}",
+        verified[0].1.logprob,
+        verified[1].1.logprob
+    );
+}
+
 /// The bonus token must be SKIPPED, not sliced out of bounds, when the target
 /// backend returns fewer logit positions than were requested.
 ///
