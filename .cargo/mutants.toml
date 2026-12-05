@@ -225,4 +225,23 @@ exclude_re = [
   # additions vector and returns before touching anything; the sequence is then
   # admitted by the very next check either way.
   'batch\.rs:338:48: replace < with <=',
+
+  # `apply_repeat_penalty`'s early-return guard, `(penalty - 1.0).abs() < EPS`.
+  # Relaxed to `<=`: at the boundary `penalty == 1.0` the guard returns either
+  # way, and for every other value both spellings are false, so the loop runs
+  # identically.
+  #
+  # NOT excluded, and worth the contrast: the sibling rewrite of the SAME
+  # expression, `-` -> `/`, is a real survivor. `penalty / 1.0` is the
+  # identity, so the guard degenerates to `penalty.abs() < EPS` and starts
+  # skipping the penalty at `penalty == 0`. That one is now pinned by
+  # `test_repeat_penalty_at_zero_is_not_treated_as_the_no_op`.
+  'sampling\.rs:672:30: replace < with <=',
+
+  # `apply_presence_penalty`'s guard `<` -> `==`. Falling through with
+  # `penalty == 0.0` executes `logit -= 0.0`, and `x - 0.0 == x` for every
+  # finite `x` including `-0.0`. Measured, not assumed: the mutant passes both
+  # the pre-existing tests and `test_presence_penalty_zero_is_the_no_op_boundary`,
+  # whose own doc-comment records why.
+  'sampling\.rs:718:22: replace < with ==',
 ]

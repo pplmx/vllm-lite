@@ -2262,3 +2262,58 @@ fn top_k_masks_at_the_kth_largest_logit() {
          kept set changes which logits survive and moves the sampled index"
     );
 }
+
+#[test]
+fn test_repeat_penalty_at_zero_is_not_treated_as_the_no_op() {
+    // The early-return guard is `(penalty - 1.0).abs() < EPSILON || ...`.
+    // `cargo mutants` rewrites that subtraction as `penalty / 1.0`, which is
+    // the identity, so the guard becomes `penalty.abs() < EPSILON`. Every
+    // existing test passes 0.5, 1.0 or 2.0, where both spellings agree — only
+    // `penalty == 0.0` (or a value within EPSILON of it) separates them:
+    //   original -> enters the loop, divides a non-negative logit by 0.0
+    //   mutant   -> returns early and penalises nothing at all
+    // `SamplingParams::repeat_penalty` is a public field, so 0.0 is reachable
+    // even though the OpenAI handler floors its mapping at 1e-3.
+    let mut logits = vec![1.0, 1.0];
+    apply_repeat_penalty(&mut logits, &[0], 0.0);
+
+    assert!(
+        !logits[0].is_finite() || logits[0] > 1.0,
+        "penalty 0.0 must reach the divide branch (giving inf), not be treated \
+         as the 1.0 no-op; logits[0] = {}",
+        logits[0]
+    );
+    assert!(
+        (logits[1] - 1.0).abs() < 1e-6,
+        "an unseen token must be untouched; logits[1] = {}",
+        logits[1]
+    );
+}
+
+#[test]
+fn test_presence_penalty_zero_is_the_no_op_boundary() {
+    // Guard: `penalty.abs() < f32::EPSILON || ...`. Pins that 0.0 is a no-op
+    // and that a value above the threshold still applies, so the branch is
+    // exercised from both sides.
+    //
+    // NOTE: the `cargo mutants` rewrite `<` -> `==` on this guard is a genuine
+    // EQUIVALENT mutant, not a gap: falling through with `penalty == 0.0`
+    // executes `logit -= 0.0`, and `x - 0.0 == x` for every finite `x`
+    // (including `-0.0`). Measuring it is what moved it out of the survivor
+    // list rather than a test being written against it.
+    let mut logits = vec![0.5, 0.5];
+    apply_presence_penalty(&mut logits, &[0], 0.0);
+    assert!(
+        (logits[0] - 0.5).abs() < 1e-6,
+        "penalty 0.0 must be a no-op; logits[0] = {}",
+        logits[0]
+    );
+
+    let mut logits = vec![0.5, 0.5];
+    apply_presence_penalty(&mut logits, &[0], 1.0);
+    assert!(
+        (logits[0] - (-0.5)).abs() < 1e-6,
+        "penalty 1.0 must subtract; logits[0] = {}",
+        logits[0]
+    );
+}
