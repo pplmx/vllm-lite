@@ -2428,3 +2428,55 @@ fn test_top_p_softmax_centres_on_the_max_like_temperature_does() {
          mass onto token 0 and flips the draw"
     );
 }
+
+#[test]
+fn test_repeat_penalty_at_one_plus_epsilon_still_penalises() {
+    // The guard is `(penalty - 1.0).abs() < f32::EPSILON`. `cargo mutants`
+    // rewrites that `<` as `==`, which flips the branch the moment
+    // `|penalty - 1.0|` equals `f32::EPSILON` exactly — and in f32 that value
+    // IS reachable: `1.0 + f32::EPSILON` rounds to a number whose distance from
+    // 1.0 is precisely `f32::EPSILON`.
+    //   original `<`  : false -> the loop runs and applies the penalty
+    //   mutant  `==`  : true  -> returns early, applying nothing
+    let at_boundary = 1.0f32 + f32::EPSILON;
+    assert_eq!(
+        (at_boundary - 1.0f32).abs(),
+        f32::EPSILON,
+        "fixture: this penalty must sit exactly on the guard's boundary"
+    );
+
+    let mut logits = vec![2.0f32, 1.0];
+    apply_repeat_penalty(&mut logits, &[0], at_boundary);
+    assert!(
+        logits[0] < 2.0,
+        "a penalty this close to 1.0 is still a penalty; the `==` mutant \
+         treats it as the no-op and leaves the logit at {}",
+        logits[0]
+    );
+    assert!(
+        (logits[1] - 1.0).abs() < 1e-6,
+        "an unseen token must be untouched; logits[1] = {}",
+        logits[1]
+    );
+}
+
+#[test]
+fn test_presence_penalty_at_exactly_epsilon_is_still_applied() {
+    // Complementary boundary to the `==` case: here `<` is relaxed to `<=`
+    // in `penalty.abs() < f32::EPSILON`. At `penalty == f32::EPSILON` the
+    // original is false (subtract it) and the mutant is true (return early).
+    // The subtraction is observable in f32: `0.5 - f32::EPSILON` rounds to
+    // `0.49999988`, which is not `0.5`.
+    let mut logits = vec![0.5f32, 0.5];
+    apply_presence_penalty(&mut logits, &[0], f32::EPSILON);
+    assert_ne!(
+        logits[0], 0.5,
+        "a penalty of exactly f32::EPSILON must be applied; the `<=` mutant \
+         skips it and leaves the logit untouched"
+    );
+    assert!(
+        (logits[1] - 0.5).abs() < 1e-6,
+        "an unseen token must be untouched; logits[1] = {}",
+        logits[1]
+    );
+}

@@ -30,6 +30,11 @@ FEATURES = {
 }
 
 
+def _site_of(mutant_name: str) -> str:
+    """`path:line:col` prefix of a mutant name, without the rewrite."""
+    return ":".join(mutant_name.split(":")[:3])
+
+
 def package_for(source: Path) -> str:
     """Map a source path under `crates/<dir>/` to that crate's package name."""
     parts = source.parts
@@ -138,6 +143,30 @@ def main() -> int:
             problems += 1
         else:
             print(f"ok         {pattern}")
+            # An exclusion is per-MUTANT, not per-line: one line can carry
+            # several rewrites, and excluding one says nothing about the rest.
+            # Leaving siblings unreported is how `sampling.rs:672:30: < -> ==`
+            # stayed a live survivor while `672:30: < -> <=` sat in this list
+            # looking "checked" — the pattern matched a real mutant, so this
+            # script said ok.
+            site = _site_of(hits[0])
+            siblings = [
+                record["name"]
+                for record in listed[basename]
+                if _site_of(record["name"]) == site and record["name"] != hits[0]
+            ]
+            unexcluded = [
+                name
+                for name in siblings
+                if not any(re.search(other, name) for other in patterns if other != pattern)
+            ]
+            if unexcluded:
+                print(
+                    f"  note     {len(unexcluded)} other mutant(s) at the same "
+                    f"site are NOT excluded — each needs its own verdict:"
+                )
+                for name in unexcluded:
+                    print(f"             {name}")
 
     print(f"\n{len(patterns)} exclusions checked, {problems} problem(s)")
     return 0 if problems == 0 else 1
