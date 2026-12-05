@@ -214,15 +214,23 @@ vLLM-lite 提供 5 级结构化日志，支持控制台美化输出和 JSON 文�
 
 ```bash
 # 控制台输出（彩色美化）
-2026-04-19 22:30:00 [INFO] vllm_server::main: Starting vllm-lite
-2026-04-19 22:30:05 [INFO] vllm_server::openai: Request started (request_id=req_ABC123, prompt_tokens=150)
-2026-04-19 22:30:06 [DEBUG] vllm_core::scheduler: Batch built (batch_size=4, phase=Prefill)
-2026-04-19 22:30:06 [INFO] vllm_server::openai: Request completed (request_id=req_ABC123, output_tokens=42, duration_ms=1234)
+2026-04-19T22:30:00.123456Z  INFO vllm_server::main: Starting vllm-lite
+2026-04-19T22:30:05.987654Z  INFO vllm_server::openai: Request started request_id=req_ABC123 prompt_tokens=150
+2026-04-19T22:30:06.111222Z DEBUG vllm_core::scheduler: Batch built batch_size=4 phase="Prefill"
+2026-04-19T22:30:06.123456Z  INFO vllm_server::openai: Request completed request_id=req_ABC123 output_tokens=42 duration_ms=1234
 
 # 文件输出（JSON 格式）
-{"timestamp":"2026-04-19T22:30:06.123Z","level":"INFO","target":"vllm_server::openai","message":"Request completed","request_id":"req_ABC123","output_tokens":42,"duration_ms":1234}
+{"timestamp":"2026-04-19T22:30:06.123456Z","level":"INFO","fields":{"message":"Request completed","request_id":"req_ABC123","output_tokens":42,"duration_ms":1234},"target":"vllm_server::openai","filename":"crates/server/src/openai/chat.rs","line_number":1234}
 ```
 
+> **解析提示**：事件字段（`message` 与随事件传入的 `request_id` /
+> `output_tokens` / `duration_ms` 等）都**嵌套在 `fields` 对象里**，不在顶层；
+> 顶层是 `timestamp` / `level` / `fields` / `target` / `filename` /
+> `line_number`。`filename` / `line_number` 来自
+> `crates/server/src/logging.rs` 的 `.with_file(true).with_line_number(true)`，
+> 便于把日志行直接定位到源码。若你的采集管道按平铺字段匹配，需要读
+> `fields.*`。
+>
 > **优先级说明**：`RUST_LOG` 环境变量**覆盖** `--log-level` / `VLLM_LOG_LEVEL` / YAML `server.log_level`——它是 `tracing` 的全局过滤器,凡是设置了它就生效。上面"启用 debug 日志"其实是"用 `RUST_LOG` 强制开启 debug 日志";要按配置控制级别,不要导出 `RUST_LOG`,改用 `--log-level debug`(或 `VLLM_LOG_LEVEL` / YAML)。`/debug/trace` 端点报告当前实际生效的级别。
 
 **启用不同日志级别**：
