@@ -305,18 +305,30 @@ that flip verdict** between runs:
 | `apply_logit_bias:771:20`       | caught / missed / missed |
 | (7 more, same shape)            | —                        |
 
-These are not test-quality changes and not flakiness in the usual sense. The
-module's own tests draw from `random_f32()` (`sample_batch`,
-`sample_one_with_params` when `seed` is `None`), and `prop_tests.rs` feeds
-**randomly generated** logits into them via `proptest`. Whether a given
-arithmetic mutant is detected therefore depends on the random draw, so the
-verdict is a coin flip weighted by how often the sampled token happens to land
-in the discriminating region.
+There are three distinct causes, and only one of them is randomness:
+
+1. **Genuine RNG sensitivity.** The module's tests draw from `random_f32()`
+   (`sample_batch`, `sample_one_with_params` when `seed` is `None`), and
+   `prop_tests.rs` feeds **randomly generated** logits into them via `proptest`.
+   Whether an arithmetic mutant is detected then depends on the draw, so the
+   verdict is a coin flip weighted by how often the sampled token lands in the
+   discriminating region.
+2. **Near-equivalences with an unreachable distinguishing input.** `:505` is
+   the measured example: the guard differs from its mutant only at
+   `repeat_penalty == -1.0`, which the HTTP layer cannot produce (see
+   [`mutation-equivalents.md`](../mutation-equivalents.md)). Six consecutive
+   full-suite runs never caught it; the one scan that did was the outlier.
+3. **Threshold-boundary randomness.** `>  with >=` and friends differ on a
+   single float value that a random draw reaches only occasionally.
+
+Before writing a test for a survivor here, apply the edit by hand and run the
+suite a few times. If it never fails, the mutant is not a gap.
 
 Consequences for reading the score:
 
 - A single MISSED on an RNG-backed path is weak evidence of a gap. Re-run the
-  scan (or `scripts/verify_missed_mutants.py`) before writing a test for it.
+  scan (or `scripts/verify_missed_mutants.py`) before writing a test for it,
+  and prefer the hand-apply check above.
 - A single CAUGHT there is equally weak — do not treat it as proof of coverage.
 - Tests that must PIN arithmetic deterministically have to pass an explicit
   `random_threshold` (the free functions `temperature_sample` / `top_p_sample` /

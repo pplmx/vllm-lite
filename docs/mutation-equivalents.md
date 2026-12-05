@@ -411,3 +411,26 @@ entries in its `while let`, and the heap's internal length is not exposed. The
 memory it would reclaim is real, so this is a genuine (if minor) leak — just not
 one the current interface can observe. It is **not** excluded, so it stays
 visible as a known limitation.
+
+### `sampling.rs:505` — `(repeat_penalty - 1.0).abs() > EPS` → `(… + 1.0).abs() > EPS`
+
+The call-site guard in `sample_one_with_params` duplicates the callee's own
+guard: `apply_repeat_penalty` opens with
+`if (penalty - 1.0).abs() < f32::EPSILON || seen_tokens.is_empty() || logits.is_empty() { return }`.
+So the two variants differ only where `|rp - 1| > EPS` is false while
+`|rp + 1| > EPS` is true — that is, only at `rp == -1.0`, where the original
+skips the call and the mutant makes it.
+
+Measured over `rp ∈ {1, 1+1e-9, 2, 0.5, 0, -0.5, -1, -3}`: every value except
+`-1.0` produces identical logits, and at `-1.0` the mutant divides positive
+logits by -1 and multiplies negative ones by -1 (a real behavioural
+difference). That value is **unreachable in production**: the only producer of
+`repeat_penalty` is the OpenAI handlers' `frequency_penalty` mapping,
+`(1.0 + fp).max(1e-3)`, with `fp` validated to `[-2.0, 2.0]`, so the result is
+always in `[1e-3, 3.0]`.
+
+Verified by applying the edit by hand and running both `--lib` (696 tests) and
+the `sampling_params` integration suite: no test fails. Recorded as a
+near-equivalence whose only distinguishing input is outside the reachable set —
+not a coverage gap, and deliberately NOT excluded from `.cargo/mutants.toml`,
+so a future caller that can pass a negative `repeat_penalty` resurfaces it.
