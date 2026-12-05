@@ -110,12 +110,14 @@ doc-check:
 
 # Run quick read-only checks (does NOT modify source). Use `just autofix`
 # to apply auto-fixes, or `just fix` for both clippy-fix and fmt.
+# Run quick read-only checks (does NOT modify source).
 quick: fmt-check clippy doc-check doctest nextest
 
 # Engineering-quality §8: `just check` is the documented three-entry
 # alias for the local-loop recipe. We keep `quick` as the canonical
 # name (older muscle memory) and expose `check` alongside it so the
 # engineering-quality doc stays accurate.
+# Alias for `quick`: read-only local check loop.
 check: quick
 
 # Run doctest examples (///  blocks) — exercises doc-comment code as tests.
@@ -151,6 +153,7 @@ fix: autofix
 # Phase 12e: cargo-public-api baseline diff — fails if the public API of
 # any workspace crate grows without a corresponding CHANGELOG entry.
 # Shrinking is allowed (the baseline IS the record of what we removed).
+# Fail if the public API grew without a CHANGELOG entry.
 public-api-check:
     bash .planning/phase-12e/check-public-api.sh
 
@@ -162,11 +165,13 @@ public-api-baseline:
 # Print the per-crate and workspace /// doc coverage. Use
 # `just doc-coverage-real` to blank out test mods / hidden /
 # derive-generated items for a more honest number.
+# Print per-crate and workspace /// doc coverage.
 doc-coverage:
     bash scripts/doc_coverage.sh
 
 # Same as `doc-coverage` but with the `real` filter (excludes
 # `#[cfg(test)]` / `#[doc(hidden)]` / derive-generated items).
+# Doc coverage with #[cfg(test)] / #[doc(hidden)] items excluded.
 doc-coverage-real:
     bash scripts/doc_coverage.sh --real
 
@@ -175,6 +180,7 @@ doc-coverage-real:
 # workspace `real_pct`, and exits non-zero if it drops below
 # the threshold (default 65%, matches the v31.0 master plan).
 # Override via the env var DOC_COVERAGE_MIN.
+# Fail if real doc coverage is below DOC_COVERAGE_MIN (default 65%).
 doc-coverage-check:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -200,16 +206,19 @@ doc-coverage-check:
 # === Release manifest (GOV-01) ===
 # Print the release manifest derived from [workspace.package] version.
 # Use this to preview what `release.yml` will see on tag push.
+# Preview the release manifest `release.yml` derives on tag push.
 release-manifest:
     bash scripts/release-manifest.sh
 
 # Validate a candidate tag against the workspace version. Exits 1 if
 # they disagree. Use before tagging to catch typos.
+# Validate a candidate release tag against the workspace version.
 release-manifest-validate TAG:
     bash scripts/release-manifest.sh --validate "{{TAG}}" > /dev/null
 
 # Write the manifest to target/release-manifest.env so it can be
 # sourced in another shell / CI step.
+# Write target/release-manifest.env for another shell / CI step.
 release-manifest-write:
     bash scripts/release-manifest.sh --out target/release-manifest.env
 
@@ -225,6 +234,7 @@ ci-all: fmt-check clippy doc-check doctest nextest nextest-default public-api-ch
 # name (more precise — "all" = security + everything) and expose
 # `ci-full` alongside it so the engineering-quality doc stays
 # accurate.
+# Alias for `ci-all`: every gate including security audit + deny.
 ci-full: ci-all
 
 # Legacy `fix` recipe removed — replaced by `autofix` (true meaning) and
@@ -263,6 +273,10 @@ clean:
 # cache. Both are here because a filesystem full enough to break the linker
 # ("No space left on device" / "ld terminated with signal 7 [Bus error]")
 # is a confusing failure to diagnose from the error message alone.
+# Check that every recipe's `just --list` description reads as a summary.
+justfile-descriptions-check:
+    @python3 scripts/check_justfile_descriptions.py
+
 # Reclaim disk without paying a full rebuild: drop test binaries only.
 clean-test-bins:
     #!/usr/bin/env bash
@@ -285,6 +299,7 @@ bench-quick:
 # Run a single model-layer bench by name (H-2 to H-5)
 # On CPU-only environments these run a tiny smoke test + eprintln warning;
 # on GPU runners they exercise full standard qwen3-class dimensions.
+# Run one model-layer bench by name (CPU smoke or full GPU dimensions).
 bench-model-one BENCH:
     cargo bench -p vllm-model --bench {{BENCH}} -- --sample-size 10
 
@@ -317,6 +332,7 @@ security: audit deny
 # Build fuzz binaries (debug). Requires nightly for sanitizer coverage.
 # Use `just fuzz-build` before `just fuzz-smoke` / `just fuzz TARGET` so the
 # release artifact is cached.
+# Build fuzz binaries (debug) so a later `just fuzz` reuses the artifact.
 fuzz-build:
     cargo +nightly fuzz build --fuzz-dir fuzz
 
@@ -360,6 +376,7 @@ fuzz-repro TARGET CRASH:
 # flag is kept here as a safety net for developers with broken
 # tests in progress; CI is the ground truth for "does the scan
 # baseline pass".
+# Run a mutation scan over one module (e.g. `just mutants scheduler/policy`).
 mutants MODULE:
     #!/usr/bin/env bash
     set -euo pipefail

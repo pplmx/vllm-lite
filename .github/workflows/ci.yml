@@ -194,6 +194,15 @@ jobs:
         # artifact directories: sub-second, no scan, no compile.
         run: bash scripts/test_check_mutation_score.sh
 
+      - name: Justfile recipe descriptions
+        # `just --list` shows only the LAST comment line above a recipe, so a
+        # multi-line doc comment renders as its final sentence fragment. Eleven
+        # recipes were in that state (`# accurate.`, a lone backtick, `#
+        # baseline pass".`), which is what a newcomer sees when they ask the
+        # tool what it can do. This gate requires each recipe's last comment
+        # line to read as a standalone summary. Sub-second, no compile.
+        run: python3 scripts/check_justfile_descriptions.py
+
       - name: Security audit
         # Fail on warnings (matches `just audit`); RUSTSEC-2024-0436 (paste,
         # deep transitive via candle-core/gemm) is an accepted-risk INFO
