@@ -3257,6 +3257,43 @@ mod tests {
         );
     }
 
+    /// Boundary: the `n > 1` cross-field rules must NOT fire at `n == 1`.
+    ///
+    /// `cargo mutants` relaxed the guard to `n >= 1` (and the inner
+    /// `best_of > 1` to `b >= 1`), and both survived: every existing test uses
+    /// `n = 2`, so no test exercised the legal side of the boundary. The
+    /// mutants do not let a bad request through — they REJECT good ones:
+    /// `n = 1` is the default single completion, for which `echo = true` and
+    /// `best_of = 1` are both valid, and such a caller would suddenly get 400.
+    #[test]
+    fn completions_n_one_does_not_trip_the_multi_choice_rules() {
+        // n = 1 + echo is legal.
+        let mut req = sample_completion_request_with_n(1);
+        req.echo = Some(true);
+        validate_completion_request_fields(&req)
+            .expect("n = 1 with echo=true is a single completion and must pass");
+
+        // n = 1 + suffix is legal.
+        let mut req = sample_completion_request_with_n(1);
+        req.suffix = Some("}".to_string());
+        validate_completion_request_fields(&req)
+            .expect("n = 1 with suffix is a single completion and must pass");
+
+        // n = 1 + best_of = 1 is legal (`best_of` defaults to 1).
+        let mut req = sample_completion_request_with_n(1);
+        req.best_of = Some(1);
+        validate_completion_request_fields(&req).expect("n = 1 with best_of = 1 must pass");
+
+        // And the rejecting side still holds at n = 2, so the guard is not
+        // simply disabled.
+        let mut req = sample_completion_request_with_n(2);
+        req.echo = Some(true);
+        assert!(
+            validate_completion_request_fields(&req).is_err(),
+            "n = 2 with echo=true must still be rejected"
+        );
+    }
+
     #[test]
     fn test_completions_n_with_echo_true_returns_400() {
         let mut req = sample_completion_request_with_n(2);
