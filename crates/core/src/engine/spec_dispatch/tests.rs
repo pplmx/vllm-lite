@@ -1944,6 +1944,179 @@ fn verifier_prefill_accepts_drafts_at_position_after_prompt() {
     );
 }
 
+/// The bonus token must be SKIPPED, not sliced out of bounds, when the target
+/// backend returns fewer logit positions than were requested.
+///
+/// The guard is `if bonus_offset + vocab_size <= logits.len()`. `cargo mutants`
+/// replaced that `+` with `-` and it survived the whole suite: every fixture
+/// uses a backend that returns exactly one position per verify token, so
+/// `bonus_offset + vocab_size == logits.len()` and the two spellings agree.
+///
+/// A backend is allowed to return a shorter logits vector (the trait only
+/// promises "per-token logits"), and a chunked-prefill or KV-truncated backend
+/// legitimately does. With `-` the guard becomes
+/// `bonus_offset - vocab_size <= logits.len()`, which is true for a truncated
+/// vector, so the following `&logits[bonus_offset..bonus_offset + vocab_size]`
+/// PANICS on an out-of-range slice — killing the engine thread mid-step instead
+/// of emitting the accepted drafts without a bonus.
+///
+/// The fixture accepts every draft (so `accepted == drafts.len()`, the bonus
+/// branch) and returns one position FEWER than requested, so the bonus offset
+/// lands past the end.
+#[test]
+fn bonus_token_is_skipped_when_the_backend_returns_short_logits() {
+    #[derive(Clone)]
+    struct ShortLogitsModel {
+        vocab_size: usize,
+    }
+
+    impl ModelBackend for ShortLogitsModel {
+        fn forward(
+            &mut self,
+            seq_ids: &[SeqId],
+            _input_tokens: &[Vec<TokenId>],
+            _positions: &[Vec<usize>],
+            _kv_block_ids: &[Vec<usize>],
+            _num_computed_tokens: &[usize],
+            _is_prefill: &[bool],
+        ) -> ModelResult<BatchOutput> {
+            Ok(BatchOutput {
+                seq_ids: seq_ids.to_vec(),
+                next_tokens: seq_ids
+                    .iter()
+                    .map(|_| SampledToken {
+                        token: 0,
+                        logprob: 0.0,
+                        top_logprobs: vec![],
+                    })
+                    .collect(),
+            })
+        }
+
+        fn forward_logits(
+            &mut self,
+            _seq_ids: &[SeqId],
+            input_tokens: &[Vec<TokenId>],
+            _positions: &[Vec<usize>],
+            _kv_block_ids: &[Vec<usize>],
+            _num_computed_tokens: &[usize],
+            _is_prefill: &[bool],
+        ) -> ModelResult<Vec<Vec<f32>>> {
+            // ONE POSITION SHORT of the request: position p predicts
+            // input_tokens[p + 1], and the final position is dropped. Every
+            // DRAFT check still fits (the last one lands exactly on the end),
+            // but the bonus position does not exist.
+            let vocab = self.vocab_size;
+            Ok(input_tokens
+                .iter()
+                .map(|tokens| {
+                    let available = tokens.len().saturating_sub(1);
+                    tokens
+                        .iter()
+                        .take(available)
+                        .enumerate()
+                        .flat_map(|(p, _)| {
+                            let mut logits = vec![-100.0_f32; vocab];
+                            let next = tokens.get(p + 1).copied().unwrap_or(0);
+                            logits[next as usize % vocab] = 0.0;
+                            logits
+                        })
+                        .collect()
+                })
+                .collect())
+        }
+
+        fn embed(
+            &mut self,
+            input_tokens: &[Vec<TokenId>],
+            _positions: &[Vec<usize>],
+        ) -> ModelResult<Vec<Vec<f32>>> {
+            Ok(input_tokens
+                .iter()
+                .map(|tokens| vec![0.0; tokens.len()])
+                .collect())
+        }
+
+        fn vocab_size(&self) -> usize {
+            self.vocab_size
+        }
+
+        fn num_layers(&self) -> usize {
+            1
+        }
+
+        fn num_heads(&self) -> usize {
+            1
+        }
+    }
+
+    let mut engine = EngineBuilder::new(Box::new(ShortLogitsModel { vocab_size: 64 }))
+        .with_num_kv_blocks(64)
+        .build();
+    engine.enable_speculative();
+
+    // 3 input tokens + 2 drafts = 5 verify tokens, so a conforming backend
+    // returns 5 positions. This one returns 4: every draft is still checked
+    // (draft j reads position `input_len - 1 + j`, i.e. 2 and 3), but the
+    // bonus would read position 4, which does not exist.
+    let batch = vllm_traits::types::Batch {
+        seq_ids: vec![1],
+        input_tokens: vec![vec![10, 20, 30]],
+        positions: vec![vec![0, 1, 2]],
+        kv_block_ids: vec![vec![0]],
+        num_computed_tokens: vec![0],
+        is_prefill: vec![true],
+        sampling_params: vec![vllm_traits::SamplingParams::default()],
+        phase: vllm_traits::BatchPhase::Prefill,
+        total_tokens: 3,
+        max_seq_len: 10,
+    };
+    let drafts: Vec<Vec<TokenId>> = vec![vec![0, 0]];
+
+    let mut model = ShortLogitsModel { vocab_size: 64 };
+    let positions = model
+        .forward_logits(
+            &[1],
+            &[vec![10, 20, 30, 0, 0]],
+            &[vec![0]],
+            &[vec![0]],
+            &[0],
+            &[true],
+        )
+        .expect("forward_logits is a pure shape helper here")
+        .first()
+        .map(Vec::len)
+        .expect("one sequence");
+    assert_eq!(
+        positions / 64,
+        4,
+        "fixture: the backend must return ONE POSITION SHORT of the 5 \
+         verification tokens, otherwise the bonus branch has room and the \
+         `+`/`-` spellings agree"
+    );
+
+    let (verified, accepted_counts) = engine
+        .verify_draft_tokens_logits(&batch, &drafts)
+        .expect("short logits must be handled, not panic");
+
+    assert_eq!(
+        accepted_counts,
+        vec![2],
+        "both drafts fit inside the returned positions and must be accepted"
+    );
+    assert_eq!(
+        verified.len(),
+        2,
+        "with no position left for a bonus, the verifier emits the two \
+         accepted drafts ONLY; a `+` relaxed to `-` slices past the end and \
+         panics instead; got {verified:?}"
+    );
+    assert!(
+        verified.iter().all(|(_, s)| s.token == 0),
+        "the emitted tokens are the accepted drafts; got {verified:?}"
+    );
+}
+
 // a chunked prefill (prompt > max_num_batched_tokens) running
 // in SPECULATIVE mode must not stream its mid-chunk "predicted next prompt
 // token" to the client. `step_speculative_inner` processes prefill chunks

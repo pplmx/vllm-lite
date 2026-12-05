@@ -14,6 +14,32 @@ suite. A test that passes against both the original and mutated code is
 
 ## v30.0 Phase K Outcomes
 
+### Follow-up: `engine/**` survivors closed
+
+A full `engine/**` scan (`--all-features`, 228 mutants) left six survivors. A
+second default-feature scan of the three `cfg`-pair files showed five of them
+were dead `#[cfg(not(...))]` copies, caught in the build that compiles them.
+The sixth was a **real gap**, now covered by
+`spec_dispatch::tests::bonus_token_is_skipped_when_the_backend_returns_short_logits`:
+
+`spec_dispatch/verify.rs:221` — `bonus_offset + vocab_size <= logits.len()`
+relaxed to `-`. Every fixture returned one logit position per verify token, so
+`bonus_offset + vocab_size == logits.len()` and the two spellings agreed
+everywhere. A backend may legally return a SHORTER logits vector (the trait
+promises "per-token logits", not a specific length), and with `-` the guard
+passes on a truncated vector, so the following slice panics — killing the
+engine thread mid-step instead of emitting the accepted drafts without a bonus.
+The new fixture returns one position short and asserts the drafts still flow.
+
+Two of the six survivors also exposed a **test-quality** problem worth naming:
+the first pass at `step_count_advances_one_per_step` and the `is_healthy`
+loop test used FIXED `sleep`s to let the engine loop accumulate errors. The
+error path sleeps `max_interval` between attempts, so under the 8-way parallel
+build contention of a mutation scan the loop got through only one retry inside
+the window and the test failed on the UNMUTATED tree. Both tests now poll the
+shared `TraceCapture` for the events they need
+(`wait_for_captured_events`), which is bounded rather than racy.
+
 Scanned 4 core modules, found and fixed 1 real test gap:
 
 | Module                           | Total Mutants |  Caught | Missed | Mutation Score |
@@ -148,6 +174,7 @@ scan started.
 | Module               | Mutants | Caught |  Missed | Timeout | Unviable |
 | -------------------- | ------: | -----: | ------: | ------: | -------: |
 | `scheduler/**`       |     591 |    515 |      2* |      12 |       62 |
+| `engine/**`          |     228 |    190 |      5† |       0 |       33 |
 | `speculative/**`     |     218 |    157 |       0 |       0 |       61 |
 | `metrics/**`         |     228 |    220 | 18 -> 0 |       0 |        8 |
 | `ha/**`              |      28 |     26 |       0 |       1 |        1 |
@@ -158,6 +185,12 @@ scan started.
 | `traits/**`          |      77 |     59 | 40 -> 0 |       0 |       18 |
 
 \* one is a registered equivalence, the other was fixed after that scan ran.
+
+† all five are DEAD `cfg` copies, not gaps: they live in the
+`#[cfg(not(feature = "..."))]` stubs, which `--all-features` compiles out. The
+same five mutants are CAUGHT (four) or UNVIABLE (one) by a default-feature scan
+of the same files, so **no mutant survives in both builds**. See "`cfg` pairs
+need two scans" below.
 
 `Missed` shows `before -> after`: every module listed has been re-scanned since
 its survivors were closed by tests, and the `after` column is 0 for all of them.
@@ -191,10 +224,27 @@ that compiles them: the `cuda-graph` copy through
 `EngineBuilder::with_cuda_graph_executor`, the stubs through a trace-capture
 assertion on their `tracing::warn!`.
 
+Re-measured on the WHOLE `engine/**` module (228 mutants under `--all-features`)
+and on its three `cfg`-pair files alone (`cuda_graph.rs`, `distributed_kv.rs`,
+`graph_step.rs` — 31 mutants under default features):
+
+| Scan                                  | Caught | Missed | Unviable | Survivors live in this build |
+| ------------------------------------- | -----: | -----: | -------: | ---------------------------: |
+| `engine/**`, `--all-features`         |    190 |      5 |       33 |                            0 |
+| the 3 `cfg`-pair files, default build |     13 |     17 |        1 |                            0 |
+
+Every one of the 5 survivors in the first row is caught (4) or unviable (1) in
+the second, and every one of the 17 in the second is caught (13) or unviable (4)
+in the first. **No mutant survives both builds**, which is the only number that
+measures test quality here. The large `Unviable` counts are not alarming
+either: they are constructor/accessor bodies replaced by `Default::default()`
+where the return type has no `Default`, so the mutant cannot compile.
+
 The rule this produces: **register an exclusion only for a mutant that is dead
 in EVERY configuration you scan.** A survivor that is live in some build is a
 test gap, not an equivalence. `just mutants-cfg-pair FILE FEATURE` runs both and
-prints the survivors side by side.
+prints the survivors side by side — use it before concluding anything about a
+survivor in a file that carries a `cfg` pair.
 
 ### Timeouts are a class, not gaps
 

@@ -19,6 +19,39 @@ use std::sync::Arc;
 use tokio::sync::mpsc;
 use vllm_testing::StubModel;
 
+/// Block until `capture` holds at least `want` messages matching `needle`, or
+/// until the deadline expires.
+///
+/// The engine loop's `run` sleeps `sleep_policy.max_interval` between failed
+/// steps, so a FIXED sleep in a test is a race against whatever else the
+/// machine is doing: under a loaded `cargo mutants` run (8 parallel builds) the
+/// loop got through only one retry inside an 80 ms window and the "several
+/// events" assertion failed on the UNMUTATED tree. Polling the capture turns
+/// that race into a bounded wait: the loop gets as long as it needs, and the
+/// test still fails fast (rather than hanging) if the events never arrive.
+///
+/// Returns the number of matching messages seen, so the caller can assert on
+/// the count it actually needed.
+fn wait_for_captured_events(
+    capture: &crate::scheduler::trace_capture::TraceCapture,
+    needle: &str,
+    want: usize,
+    timeout: std::time::Duration,
+) -> usize {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        let seen = capture
+            .messages()
+            .iter()
+            .filter(|m| m.contains(needle))
+            .count();
+        if seen >= want || std::time::Instant::now() >= deadline {
+            return seen;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
 #[test]
 fn test_engine_streaming() {
     let stub = StubModel::returning(42);
@@ -145,10 +178,24 @@ fn test_is_healthy_turns_false_after_error_threshold() {
     assert!(!engine.is_healthy(), "10 errors must report unhealthy");
 
     // And the counter really rises through `run` with a failing backend.
+    //
+    // A FRESH engine: the threshold check above left `error_count` at 10, which
+    // alone satisfies `errors > 0` below and made `+=` -> `*=` unkillable
+    // (`cargo mutants` reported it surviving). The counter must start at 0 for
+    // the loop's arithmetic to be what is measured.
+    let mut engine = Engine::new_boxed(Box::new(FailingModel), None::<Box<dyn ModelBackend>>);
+    assert_eq!(engine.error_count, 0, "the loop fixture starts clean");
     let (msg_tx, msg_rx) = mpsc::channel::<EngineMessage>(16);
+    // Poll the counter the loop shares with us rather than sleeping a fixed
+    // span: the loop sleeps `max_interval` between failed steps, so under load
+    // a fixed wait races it. See `wait_for_captured_events`.
+    let capture = crate::scheduler::trace_capture::TraceCapture::default();
+    let thread_capture = capture.clone();
     let (count_tx, count_rx) = std::sync::mpsc::channel::<usize>();
     let loop_handle = std::thread::spawn(move || {
-        engine.run(msg_rx);
+        tracing::subscriber::with_default(thread_capture, || {
+            engine.run(msg_rx);
+        });
         count_tx.send(engine.error_count).ok();
     });
 
@@ -162,9 +209,16 @@ fn test_is_healthy_turns_false_after_error_threshold() {
             request_id: None,
         })
         .expect("the engine mailbox has room");
-    // The failing forward fails fast, so a short wait is enough; `Shutdown`
-    // ends the loop deterministically.
-    std::thread::sleep(std::time::Duration::from_millis(50));
+    // The error path sleeps `max_interval` between attempts, so a single short
+    // wait only ever yields ONE error (`* 1` on a non-zero counter would
+    // satisfy that). Wait until the loop has actually logged two step errors,
+    // which means the counter was incremented at least twice.
+    wait_for_captured_events(
+        &capture,
+        "Engine step error",
+        2,
+        std::time::Duration::from_secs(10),
+    );
     msg_tx
         .try_send(EngineMessage::Shutdown)
         .expect("the engine mailbox has room");
@@ -176,8 +230,10 @@ fn test_is_healthy_turns_false_after_error_threshold() {
         .recv_timeout(std::time::Duration::from_secs(5))
         .expect("the loop must report its error count");
     assert!(
-        errors > 0,
-        "a failing backend must accumulate step errors through `run`; got {errors}"
+        errors > 1,
+        "a failing backend must accumulate step errors through `run` ONE PER \
+         STEP; a single error would also satisfy `+ 1` replaced by `* 1` on a \
+         counter that is already non-zero — got {errors}"
     );
 }
 
@@ -1768,5 +1824,375 @@ fn distributed_kv_stub_reports_absent() {
     assert!(
         !engine.distributed_kv_enabled(),
         "the non-multi-node stub must report false, not a constant true"
+    );
+}
+
+/// `step_count` must advance by one per executed step.
+///
+/// The `+=` was replaced by `*=` / `-=` and the mutants survived: the counter
+/// has no public accessor, its only reader is the `step = step_count` FIELD of
+/// the error event, and the trace harness used to record only `message` (now it
+/// folds every field in). A stuck counter makes every log line report `step=0`,
+/// which is exactly the correlation key an operator uses to tell how long a
+/// failing sequence has been retrying.
+#[test]
+fn step_count_advances_one_per_step() {
+    use crate::types::EngineMessage;
+    use vllm_testing::FailingModel;
+
+    let mut engine = Engine::new_boxed(Box::new(FailingModel), None::<Box<dyn ModelBackend>>);
+    let (msg_tx, msg_rx) = mpsc::channel::<EngineMessage>(16);
+
+    // The FAILING forward is what emits `error!(step = ...)`, so the events
+    // carry the counter. The capture is installed on the thread running `run`,
+    // but the handle is created HERE and cloned INTO that thread so this test
+    // can poll it while the loop is still alive — waiting for the loop to exit
+    // before looking would force the caller to guess how long a retry cycle
+    // takes.
+    let capture = crate::scheduler::trace_capture::TraceCapture::default();
+    let thread_capture = capture.clone();
+    let handle = std::thread::spawn(move || {
+        tracing::subscriber::with_default(thread_capture, || {
+            engine.run(msg_rx);
+        });
+    });
+
+    let (token_tx, _token_rx) = mpsc::channel(64);
+    msg_tx
+        .try_send(EngineMessage::AddRequest {
+            request: Box::new(Request::new(1, vec![10, 20], 50)),
+            response_tx: token_tx,
+            seq_id_tx: None,
+            finish_reason_tx: None,
+            request_id: None,
+        })
+        .expect("the engine mailbox has room");
+
+    // Wait for THREE step-error events before shutting down. Two would be
+    // enough to prove the counter moves, but `+ 1` -> `* 1` on a counter that
+    // had already reached 1 is only separable once the values differ from each
+    // other, so a third retry removes the ambiguity.
+    let seen = wait_for_captured_events(
+        &capture,
+        "Engine step error",
+        3,
+        std::time::Duration::from_secs(10),
+    );
+
+    msg_tx
+        .try_send(EngineMessage::Shutdown)
+        .expect("the engine mailbox has room");
+    handle.join().expect("the engine loop must exit cleanly");
+
+    let messages = capture.messages();
+    let steps: Vec<u64> = messages
+        .iter()
+        .filter(|m| m.contains("Engine step error"))
+        .filter_map(|m| {
+            let rest = m.split("step=").nth(1)?;
+            rest.split(|c: char| !c.is_ascii_digit())
+                .next()
+                .and_then(|n| n.parse().ok())
+        })
+        .collect();
+
+    assert!(
+        steps.len() >= 3 && seen >= 3,
+        "the failing backend must emit several step-error events (waited for 3, \
+         saw {seen}); got {messages:?}"
+    );
+    // `+ 1` per step means strictly increasing consecutive values. `* 1` keeps
+    // them all at 0 and `- 1` wraps them downward.
+    for pair in steps.windows(2) {
+        assert!(
+            pair[1] > pair[0],
+            "step_count must RISE by one per step, got {:?}",
+            &steps
+        );
+    }
+    assert_eq!(
+        steps.first().copied(),
+        Some(1),
+        "the first executed step is 1, not 0; got {steps:?}"
+    );
+}
+
+/// `finalize_finished` must release the withheld tail of a sequence that ended
+/// for a reason OTHER than a stop.
+///
+/// The guard is `if !ended_on_stop { flush pending_stream }`; `cargo mutants`
+/// deleted the `!`, which INVERTS it: a sequence that hit `max_tokens` with
+/// tokens still held back would have them dropped, truncating the client's
+/// output mid-answer, while a sequence that ended exactly ON a stop would get
+/// the stop sequence leaked into its response.
+///
+/// The fixture needs the held-back state to exist, which only the speculative
+/// burst path creates (`spec_dispatch/dispatch.rs` fills `pending_stream`), so
+/// the entry is installed directly — the point under test is what
+/// `finalize_finished` does with it, not how it got there.
+#[test]
+fn finalize_finished_releases_the_withheld_tail_unless_ended_on_stop() {
+    use vllm_traits::FinishReason;
+
+    let make_engine = || {
+        let mut engine = Engine::new(StubModel::returning(42), None);
+        let (tx, rx) = mpsc::channel(64);
+        engine.add_request(Request::new(1, vec![10, 20], 100), tx);
+        (engine, rx)
+    };
+
+    // Case A: ended by LENGTH (not on a stop) — the tail must be released.
+    let (mut engine, mut rx) = make_engine();
+    engine.scheduler.pending_stream.insert(
+        1,
+        vec![
+            vllm_traits::SampledToken {
+                token: 7,
+                logprob: 0.0,
+                top_logprobs: Vec::new(),
+            },
+            vllm_traits::SampledToken {
+                token: 8,
+                logprob: 0.0,
+                top_logprobs: Vec::new(),
+            },
+        ],
+    );
+    engine.finalize_finished(1, FinishReason::Length);
+
+    let mut released = Vec::new();
+    while let Ok(sampled) = rx.try_recv() {
+        released.push(sampled.token);
+    }
+    assert_eq!(
+        released,
+        vec![7, 8],
+        "a length-ended sequence must flush its withheld tail; an inverted \
+         guard drops it and truncates the client's output"
+    );
+
+    // Case B: ended ON a stop — those tokens ARE the stop sequence and must
+    // NOT be sent.
+    let (mut engine, mut rx) = make_engine();
+    engine.scheduler.stop_ended.insert(1);
+    engine.scheduler.pending_stream.insert(
+        1,
+        vec![vllm_traits::SampledToken {
+            token: 42,
+            logprob: 0.0,
+            top_logprobs: Vec::new(),
+        }],
+    );
+    engine.finalize_finished(1, FinishReason::Stop);
+
+    let mut released = Vec::new();
+    while let Ok(sampled) = rx.try_recv() {
+        released.push(sampled.token);
+    }
+    assert!(
+        released.is_empty(),
+        "a stop-ended sequence must not leak its stop tokens; got {released:?}"
+    );
+
+    // Both cases must clear the entry: `SeqId`s are monotonic, so a leftover
+    // is a permanent leak.
+    assert_eq!(engine.scheduler.pending_stream_len(), 0);
+    assert_eq!(engine.scheduler.stop_ended_len(), 0);
+}
+
+/// `with_config_boxed` must forward the operator's `cuda_graph` settings into
+/// the executor it builds.
+///
+/// `cargo mutants` deleted `enabled: true` and `batch_sizes: ...` from the
+/// `CudaGraphConfig` literal — two survivors. The observable is
+/// `capture_cuda_graphs()`: `BatchCudaGraphExecutor::capture_all_graphs` starts
+/// with `if !self.enabled { return Ok(()) }`, so a config whose `enabled` was
+/// dropped CAPTURES NOTHING and returns success — an operator who turned CUDA
+/// graphs on gets a deployment that silently never captures a graph, and the
+/// run loop takes the slow path forever. `batch_sizes` is what the capture loop
+/// iterates, so a dropped list captures nothing either.
+#[test]
+#[cfg(feature = "cuda-graph")]
+fn with_config_forwards_the_cuda_graph_settings() {
+    use crate::types::SchedulerConfig;
+
+    let config = SchedulerConfig {
+        cuda_graph: crate::scheduler::cuda_graph::SchedulerCudaGraphConfig {
+            enabled: true,
+            batch_sizes: vec![2, 5, 9],
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut engine =
+        Engine::with_config_boxed(Box::new(StubModel::returning(42)), None, config, 4, 1024);
+
+    // Nothing is captured yet, so the run loop must take the slow path.
+    assert!(
+        !engine.cuda_graph_enabled(),
+        "an uncaptured executor must not claim readiness"
+    );
+
+    // The engine's own executor logs the shapes it actually captured
+    // (`capture_all_graphs`: `info!(batch_sizes = ?self.available_batch_sizes())`),
+    // which is the only place the configured list is visible through the
+    // `dyn CudaGraphExecutor` the engine stores.
+    let capture = crate::scheduler::trace_capture::capture(|| {
+        engine
+            .capture_cuda_graphs()
+            .expect("capture succeeds on this build");
+    });
+
+    // With `enabled` and `batch_sizes` forwarded, the capture loop ran over the
+    // operator's shapes and the executor reports ready. Either field dropped
+    // leaves it uncaptured and this assertion fails.
+    assert!(
+        engine.cuda_graph_enabled(),
+        "the forwarded config must keep `enabled: true` AND the batch sizes; \
+         dropping `enabled` makes `capture_all_graphs` return early and the \
+         deployment silently never captures a graph"
+    );
+
+    // The capture log must name the OPERATOR'S sizes. Dropping `batch_sizes`
+    // leaves `Default`'s `[1, 4, 8, 16, 32, 64]`, so the log shows a different
+    // list and this fails.
+    let logged = capture
+        .messages()
+        .into_iter()
+        .find(|m| m.contains("batch_sizes"))
+        .unwrap_or_else(|| panic!("capture must log the captured shapes"));
+    for size in [2, 5, 9] {
+        assert!(
+            logged.contains(&format!("{size}")),
+            "the capture log must include the configured size {size}; got {logged}"
+        );
+    }
+    assert!(
+        !logged.contains("64"),
+        "and must NOT fall back to the default ladder; got {logged}"
+    );
+
+    // A DISABLED config must not build an executor at all.
+    let off = SchedulerConfig {
+        cuda_graph: crate::scheduler::cuda_graph::SchedulerCudaGraphConfig {
+            enabled: false,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let engine = Engine::with_config_boxed(Box::new(StubModel::returning(42)), None, off, 4, 1024);
+    assert!(
+        engine.cuda_graph.is_none(),
+        "an operator who left CUDA graphs off must not get an executor"
+    );
+}
+
+/// `run` must take the graph path ONLY when graphs are captured AND speculative
+/// decoding is off.
+///
+/// The condition is `self.cuda_graph_enabled() && !self.speculative_mode`.
+/// `cargo mutants` relaxed the `&&` to `||` and deleted the `!`, and both
+/// survived: no test drove the `run` loop with graphs captured, so neither
+/// branch was observed.
+///
+/// The two branches leave different traces. `step_with_graph` falls back with
+/// `warn!("CUDA Graph execution failed: ...")` when the executor has no graph
+/// for the batch shape, while `step` never emits that line — so the warn is a
+/// direct witness of which branch ran. The executor is configured with a
+/// single 64-sized shape so a one-sequence batch always misses it and the
+/// fallback path is deterministic.
+#[test]
+#[cfg(feature = "cuda-graph")]
+fn run_picks_the_graph_path_only_without_speculative_mode() {
+    use crate::types::EngineMessage;
+    use crate::types::SchedulerConfig;
+
+    /// Drive one `run` loop with a single request and return the captured
+    /// messages.
+    fn run_one_step(speculative: bool) -> Vec<String> {
+        let config = SchedulerConfig {
+            cuda_graph: crate::scheduler::cuda_graph::SchedulerCudaGraphConfig {
+                enabled: true,
+                // A shape the batch will never match, so the graph path always
+                // reports the fallback warn.
+                batch_sizes: vec![64],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut engine = Engine::with_config_boxed(
+            Box::new(StubModel::returning(42)),
+            if speculative {
+                Some(Box::new(StubModel::returning(7)))
+            } else {
+                None
+            },
+            config,
+            4,
+            256,
+        );
+        engine
+            .capture_cuda_graphs()
+            .expect("capture succeeds on this build");
+        assert!(
+            engine.cuda_graph_enabled(),
+            "setup: the executor must report ready"
+        );
+        if speculative {
+            engine.enable_speculative();
+            assert!(engine.speculative_mode, "setup: speculative mode is on");
+        }
+
+        let (msg_tx, msg_rx) = mpsc::channel::<EngineMessage>(16);
+        let (out_tx, out_rx) = std::sync::mpsc::channel::<Vec<String>>();
+        let handle = std::thread::spawn(move || {
+            let capture = crate::scheduler::trace_capture::capture(|| {
+                engine.run(msg_rx);
+            });
+            out_tx.send(capture.messages()).ok();
+        });
+
+        let (token_tx, _token_rx) = mpsc::channel(64);
+        msg_tx
+            .try_send(EngineMessage::AddRequest {
+                request: Box::new(Request::new(1, vec![10, 20], 8)),
+                response_tx: token_tx,
+                seq_id_tx: None,
+                finish_reason_tx: None,
+                request_id: None,
+            })
+            .expect("the engine mailbox has room");
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        msg_tx
+            .try_send(EngineMessage::Shutdown)
+            .expect("the engine mailbox has room");
+        handle.join().expect("the engine loop must exit cleanly");
+        out_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("the loop must report its captured events")
+    }
+
+    // `build_batch_with_graph` is called ONLY by `step_with_graph` (the
+    // regular `step` goes through `build_batch`), so its log line witnesses
+    // which branch the loop took.
+    const GRAPH_PATH: &str = "build_batch_with_graph";
+
+    // Graphs captured, speculation OFF -> the GRAPH path runs.
+    let messages = run_one_step(false);
+    assert!(
+        messages.iter().any(|m| m.contains(GRAPH_PATH)),
+        "with graphs captured and speculative mode off the loop must enter \
+         `step_with_graph`; deleting the `!` sends it to the regular path and \
+         this line disappears; got {messages:?}"
+    );
+
+    // Graphs captured, speculation ON -> the SPECULATIVE path runs, so the
+    // graph builder is never consulted.
+    let messages = run_one_step(true);
+    assert!(
+        !messages.iter().any(|m| m.contains(GRAPH_PATH)),
+        "speculative decoding must bypass the graph path; relaxing `&&` to \
+         `||` sends it into graph replay anyway and this line appears; \
+         got {messages:?}"
     );
 }

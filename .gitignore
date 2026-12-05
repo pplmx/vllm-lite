@@ -44,6 +44,11 @@ vgcore.*
 
 # cargo-mutants output (v30.0 Phase K)
 .mutants-out/
+# A bare `cargo mutants --output <dir>` (no leading dot) writes the same
+# artifact set; `mutants.out.old/` is the previous run kept for diffing. Both
+# are 13 MB of JSON + per-mutant logs and never belong in history.
+mutants.out/
+mutants.out.old/
 
 # proptest regression seeds (v28.0+) — TRACK these, do NOT ignore.
 # proptest auto-creates them on test failure at

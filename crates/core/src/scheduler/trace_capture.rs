@@ -39,12 +39,27 @@ impl TraceCapture {
     }
 }
 
+/// Collects EVERY field of an event as `name=value`, not just `message`.
+///
+/// Several guards are observable only through a numeric field — `run`'s
+/// `error!(step = step_count, ...)` is the only reader of the loop counter — so
+/// a message-only visitor cannot assert on them.
 struct MessageVisitor<'a>(&'a mut Option<String>);
 
 impl Visit for MessageVisitor<'_> {
     fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+        let rendered = format!("{value:?}");
         if field.name() == "message" {
-            *self.0 = Some(format!("{value:?}"));
+            *self.0 = Some(rendered);
+        } else {
+            // Fold extra fields into the same string so `contains("step=2")`
+            // works without a second capture API.
+            let existing = self.0.take().unwrap_or_default();
+            *self.0 = Some(if existing.is_empty() {
+                format!("{name}={rendered}", name = field.name())
+            } else {
+                format!("{existing} {name}={rendered}", name = field.name())
+            });
         }
     }
 }
