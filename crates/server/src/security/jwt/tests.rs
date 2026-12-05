@@ -315,3 +315,67 @@ fn test_validate_ecdsa_without_pem_returns_key_config() {
         .expect_err("invalid ECDSA setup must fail");
     assert!(matches!(err, JwtError::KeyConfig(_)));
 }
+
+/// `update_config` is the key-ROTATION path: after it runs, the middleware must
+/// validate against the NEW secret, so a token signed with the retired one stops
+/// working.
+///
+/// `cargo mutants` replaced the whole body with `()`, which survived — nothing
+/// called it. A no-op rotation is a security bug rather than a cosmetic one:
+/// an operator who revokes a leaked key and calls `update_config` would keep
+/// accepting tokens forged with that key, indefinitely, with no error anywhere.
+#[tokio::test]
+async fn update_config_switches_to_the_new_secret() {
+    const OLD: &str = "old-secret-32-bytes-long-aaaaaa";
+    const NEW: &str = "new-secret-32-bytes-long-bbbbbb";
+
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+
+    let sign = |secret: &str| {
+        encode(
+            &Header::new(Algorithm::HS256),
+            &claims(now, 3600),
+            &EncodingKey::from_secret(secret.as_bytes()),
+        )
+        .unwrap()
+    };
+    let old_token = sign(OLD);
+    let new_token = sign(NEW);
+
+    let mw = JwtAuthMiddleware::new(config_secret(OLD));
+
+    // Before rotation: the old key is accepted, the new one is not.
+    assert!(
+        mw.validate_request(&format!("Bearer {old_token}"))
+            .await
+            .is_ok(),
+        "pre-rotation: a token signed with the configured secret must validate"
+    );
+    assert!(
+        mw.validate_request(&format!("Bearer {new_token}"))
+            .await
+            .is_err(),
+        "pre-rotation: a token signed with an unknown secret must be rejected"
+    );
+
+    mw.update_config(config_secret(NEW)).await;
+
+    // After rotation the two verdicts swap. If `update_config` were a no-op,
+    // the first assertion below would still succeed and this test fails.
+    assert!(
+        mw.validate_request(&format!("Bearer {old_token}"))
+            .await
+            .is_err(),
+        "post-rotation: the RETIRED secret must no longer validate \
+         (a no-op update_config leaves leaked keys working)"
+    );
+    assert!(
+        mw.validate_request(&format!("Bearer {new_token}"))
+            .await
+            .is_ok(),
+        "post-rotation: the NEW secret must validate"
+    );
+}
