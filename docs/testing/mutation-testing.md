@@ -221,6 +221,14 @@ need two scans" below.
 its survivors were closed by tests, and the `after` column is 0 for all of them.
 `traits/**` needed a scope fix too — the first scan passed `--lib`, which does
 not run `crates/traits/tests/*` where `Batch`'s helpers are actually tested.
+It ALSO needs the features that compile its tests: `crates/traits/src/kernels.rs`
+puts `mod tests` behind `#[cfg(all(test, feature = "kernels"))]`, and
+`model.rs`'s `vocab_size` assertion behind `#[cfg(feature = "candle")]`. A
+default-feature scan therefore reports 4 survivors that do not exist —
+measured 4 missed with default features, 3 with `--features kernels`, and
+**0 with `--all-features`** (59 caught, 18 unviable, matching the row above).
+`traits/**` is not in the nightly matrix, so nothing catches this
+automatically; scan it with `--all-features`.
 `metrics/**` and `speculative/**` needed three and two full scans respectively —
 the first scan of each used a test scope that missed the module's own tests, so
 its survivor list mixed real gaps with artefacts of the filter.
