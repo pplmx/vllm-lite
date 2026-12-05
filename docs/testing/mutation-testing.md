@@ -316,10 +316,18 @@ entries were verified unchanged against their floors:
 
 | Matrix entry           | Features |   Score | Floor | Verdict |
 | ---------------------- | -------- | ------: | ----: | ------- |
-| `sampling.rs`          | default  |  83.26% |    40 | pass    |
+| `sampling.rs`          | default  |  84.14% |    40 | pass    |
 | `scheduler/policy`     | default  | 100.00% |    95 | pass    |
 | `engine/cuda_graph.rs` | all      |  66.67% |    60 | pass    |
 | `engine/spec_dispatch` | default  | 100.00% |    75 | pass    |
+
+Re-measured 2026-12-06 with the runner the workflow actually uses. Every entry
+still clears its floor, and **all four report `timeout=0`** — the `nextest`
+runner plus the 120s budget turned the hang class below into ordinary verdicts,
+so the conservative score no longer carries that penalty. `sampling.rs` moves
+83.26% -> 84.14% because two of its former survivors were measured and
+registered as equivalences (`sampling.rs:672:30`, `718:22`); `82.26`'s remainder
+is the RNG-sensitive set described under "Unstable verdicts".
 
 The feature value is matched with a `case`, so a typo exits 2 instead of
 silently running the default-feature scan — which would reproduce the bug while
@@ -330,10 +338,32 @@ looking like a score regression.
 The 12 TIMEOUT verdicts in the latest scan are `+=` -> `*=` / `-=` loop-counter
 mutants (`admit_decode_sequences`, `requeue_partial_prefills`,
 `seq_id_is_taken`) and `allocate -> Some(vec![])`. Each makes the suite HANG
-instead of fail, so no assertion can kill them; they are counted against the
-conservative score by `scripts/check_mutation_score.sh`. The only way to turn
-one into a clean failure is a harness-level per-test timeout, which is a
-`nextest` configuration question rather than a test-quality one.
+instead of fail, so no assertion can kill them.
+
+The fix is a harness-level per-test timeout, and it has to be wired with the
+budget in mind, not on its own. `cargo mutants --test-tool nextest` lets
+nextest's `slow-timeout` terminate the hung test and report a failure, turning
+those verdicts into CAUGHT — but only if `--timeout` exceeds nextest's own
+termination threshold (`.config/nextest.toml` default profile: 30s x 2 plus a
+10s grace, ~70s). At the old 60s budget the per-mutant limit expired first and
+the timeouts came back, and more of them:
+
+| `scheduler/engine/state/batch.rs` | Timeouts |
+| --------------------------------- | -------: |
+| 60s, `cargo test`                 |        2 |
+| 60s, `nextest`                    |        6 |
+| 120s, `nextest`                   |        0 |
+| 180s, `nextest`                   |        0 |
+
+Both recipes and the nightly workflow now use `nextest` + 120s. Turning on the
+runner without raising the budget would have looked like a fix and made the
+score worse.
+
+What remains is a genuine production question: `seq_id_is_taken -> true` makes
+`add_request_inner` walk `next_seq_id` upward forever, and the `allocate ->
+Some(vec![])` mutants make a caller's "while short" loop spin. Bounding those
+loops is a behaviour change to the engine, not a test change, so it is tracked
+separately rather than folded in here.
 
 ## Baseline Reports
 
