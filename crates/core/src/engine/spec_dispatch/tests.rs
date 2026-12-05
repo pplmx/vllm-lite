@@ -2100,6 +2100,166 @@ fn a_rejected_draft_is_never_emitted_as_the_output_token() {
     );
 }
 
+/// `top_logprobs` must survive the speculative path.
+///
+/// The placeholder that accepted drafts used to carry was not just an empty
+/// `logprob` — it also pinned `top_logprobs` to `vec![]`, so a request that
+/// asked for `top_logprobs` got an empty array on every accepted draft even
+/// after the logprob itself was fixed. Because the verifier now forwards the
+/// sampler's `SampledToken` verbatim, the per-position top-K alternatives the
+/// sampler computed arrive intact.
+///
+/// This pins the count AND the ordering contract (descending by logprob) at
+/// both an accepted-draft position and the bonus position.
+#[test]
+fn accepted_drafts_carry_their_top_logprobs() {
+    #[derive(Clone)]
+    struct NextTokenModel {
+        vocab_size: usize,
+    }
+
+    impl ModelBackend for NextTokenModel {
+        fn forward(
+            &mut self,
+            seq_ids: &[SeqId],
+            _input_tokens: &[Vec<TokenId>],
+            _positions: &[Vec<usize>],
+            _kv_block_ids: &[Vec<usize>],
+            _num_computed_tokens: &[usize],
+            _is_prefill: &[bool],
+        ) -> ModelResult<BatchOutput> {
+            Ok(BatchOutput {
+                seq_ids: seq_ids.to_vec(),
+                next_tokens: seq_ids
+                    .iter()
+                    .map(|_| SampledToken {
+                        token: 0,
+                        logprob: 0.0,
+                        top_logprobs: vec![],
+                    })
+                    .collect(),
+            })
+        }
+
+        fn forward_logits(
+            &mut self,
+            _seq_ids: &[SeqId],
+            input_tokens: &[Vec<TokenId>],
+            _positions: &[Vec<usize>],
+            _kv_block_ids: &[Vec<usize>],
+            _num_computed_tokens: &[usize],
+            _is_prefill: &[bool],
+        ) -> ModelResult<Vec<Vec<f32>>> {
+            // Position p predicts input_tokens[p + 1]; final position -> 0.
+            // The runner-up tokens get distinct, ordered logits so the top-K
+            // selection has a non-trivial answer.
+            let vocab = self.vocab_size;
+            Ok(input_tokens
+                .iter()
+                .map(|tokens| {
+                    tokens
+                        .iter()
+                        .enumerate()
+                        .flat_map(|(p, _)| {
+                            let mut logits = vec![-100.0_f32; vocab];
+                            let next = tokens.get(p + 1).copied().unwrap_or(0);
+                            logits[next as usize % vocab] = 0.0;
+                            // Runner-ups: fixed ids with decreasing logits.
+                            logits[61] = -1.0;
+                            logits[62] = -2.0;
+                            logits[63] = -3.0;
+                            logits
+                        })
+                        .collect()
+                })
+                .collect())
+        }
+
+        fn embed(
+            &mut self,
+            input_tokens: &[Vec<TokenId>],
+            _positions: &[Vec<usize>],
+        ) -> ModelResult<Vec<Vec<f32>>> {
+            Ok(input_tokens
+                .iter()
+                .map(|tokens| vec![0.0; tokens.len()])
+                .collect())
+        }
+
+        fn vocab_size(&self) -> usize {
+            self.vocab_size
+        }
+
+        fn num_layers(&self) -> usize {
+            1
+        }
+
+        fn num_heads(&self) -> usize {
+            1
+        }
+    }
+
+    let mut engine = EngineBuilder::new(Box::new(NextTokenModel { vocab_size: 64 }))
+        .with_num_kv_blocks(64)
+        .build();
+    engine.enable_speculative();
+
+    let params = vllm_traits::SamplingParams::builder()
+        .with_temperature(0.0)
+        .with_top_logprobs(3)
+        .build();
+
+    let batch = vllm_traits::types::Batch {
+        seq_ids: vec![1],
+        input_tokens: vec![vec![10, 20, 30]],
+        positions: vec![vec![0, 1, 2]],
+        kv_block_ids: vec![vec![0]],
+        num_computed_tokens: vec![0],
+        is_prefill: vec![true],
+        sampling_params: vec![params],
+        phase: vllm_traits::BatchPhase::Prefill,
+        total_tokens: 3,
+        max_seq_len: 10,
+    };
+    let drafts: Vec<Vec<TokenId>> = vec![vec![40, 50]];
+
+    let (verified, accepted_counts) = engine
+        .verify_draft_tokens_logits(&batch, &drafts)
+        .expect("verify should succeed");
+    assert_eq!(
+        accepted_counts,
+        vec![2],
+        "fixture: both drafts are accepted"
+    );
+    assert_eq!(verified.len(), 3, "2 accepted drafts + 1 bonus");
+
+    for (i, (_, sampled)) in verified.iter().enumerate() {
+        assert_eq!(
+            sampled.top_logprobs.len(),
+            3,
+            "entry {i} must carry the requested 3 alternatives; an empty vec \
+             is what the old placeholder produced"
+        );
+        // Descending by logprob, per the documented contract.
+        for pair in sampled.top_logprobs.windows(2) {
+            assert!(
+                pair[0].1 >= pair[1].1,
+                "entry {i} top_logprobs must be sorted descending; got {:?}",
+                sampled.top_logprobs
+            );
+        }
+    }
+
+    // The submitted draft IS the argmax at each draft position here, so it
+    // must appear as the first (highest) alternative.
+    assert_eq!(
+        verified[0].1.top_logprobs.first().map(|(t, _)| *t),
+        Some(40),
+        "the accepted draft must head its own top_logprobs; got {:?}",
+        verified[0].1.top_logprobs
+    );
+}
+
 /// Every token the verifier emits must carry a REAL logprob — including the
 /// drafts it ACCEPTS.
 ///

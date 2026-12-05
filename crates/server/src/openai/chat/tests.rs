@@ -555,8 +555,49 @@ fn test_build_chat_choice_role_is_assistant_and_logprobs_omitted_when_not_asked(
     assert!(choice.message.name.is_none());
 }
 
+/// A token with NO finite probability must suppress the payload, because
+/// `-inf` cannot be represented in JSON.
+///
+/// This is the case that keeps the suppression alive now that speculative
+/// drafts carry real logprobs. `serde_json` renders a non-finite `f32` as
+/// `null` (verified: `json!({"logprob": f32::NEG_INFINITY})` serialises to
+/// `{"logprob":null}`), which would violate the `logprob: number` contract
+/// and hand strict clients a type error. Suppressing the payload is a visible
+/// absence; emitting `null` is a malformed value, and inventing a number
+/// would be worse than either.
+///
+/// The reachable producer is a backend that returns no usable logits at all
+/// (all `-inf`), where there is genuinely no distribution to report.
 #[test]
-fn test_chat_choice_logprobs_suppressed_when_speculative_placeholder_present() {
+fn test_chat_choice_logprobs_suppressed_for_a_token_with_no_probability() {
+    let tokenizer = test_tokenizer();
+    // A long, otherwise-perfectly-good sequence: only the LAST step is
+    // degenerate. The whole payload still has to go, because one entry
+    // cannot satisfy the numeric contract.
+    let mut sampled: Vec<vllm_traits::SampledToken> = (0..8)
+        .map(|i| chat_sampled(10 + i, -0.5 - (i as f32)))
+        .collect();
+    sampled.push(chat_sampled(99, f32::NEG_INFINITY));
+
+    assert!(
+        contains_speculative_placeholder(&sampled),
+        "a non-finite logprob with no alternatives is the placeholder marker"
+    );
+    let suppressed = build_chat_choice_logprobs(&tokenizer, &sampled, Some(true), Some(2));
+    assert!(
+        suppressed.is_none(),
+        "a -inf logprob must not reach the wire: serde_json would render it \
+         as `null`, breaking the `logprob: number` contract"
+    );
+
+    // Sanity: with that one token removed the SAME data renders fine, so the
+    // suppression really is about the non-finite value and not the content.
+    let healthy = &sampled[..8];
+    assert!(build_chat_choice_logprobs(&tokenizer, healthy, Some(true), Some(2)).is_some());
+}
+
+#[test]
+fn test_chat_choice_logprobs_suppressed_for_a_placeholder_token() {
     // A token whose logprob was never computed is marked with a non-finite
     // value, and the HTTP layer then suppresses `logprobs` for the whole
     // sequence rather than emit a fabricated number. Pin that both at the
