@@ -445,10 +445,17 @@ mutants-report:
 mutants-clean:
     rm -rf .mutants-out
 
-# Print mutation score: caught / (caught + missed) as a percentage.
+# Print mutation score: caught / (caught + missed + timeout) as a percentage.
+# `timeout` counts as undetected (a hang is not a detection), matching
+# `scripts/check_mutation_score.sh`.
 mutants-score:
     @test -f .mutants-out/mutants.out/mutants.json || (echo "no scan yet — run \`just mutants MODULE\` first"; exit 1)
     @./scripts/check_mutation_score.sh .mutants-out/mutants.out 0 | head -1
+
+# Test the mutation-score gate itself (arithmetic, counting rules, exit codes).
+# Runs on synthetic artifact directories — no scan, no compile, sub-second.
+mutants-score-test:
+    @bash scripts/test_check_mutation_score.sh
 
 # Run mutation scan with baseline regression check (used in CI / pre-merge).
 # Usage: `just mutants-ci MODULE BASELINE_PCT`

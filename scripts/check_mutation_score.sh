@@ -8,7 +8,14 @@
 # baseline-pct: minimum acceptable mutation score as integer or float
 #               (e.g. 70 or 99.5).
 #
-# Mutation score = caught / (caught + missed) * 100.
+# Mutation score = caught / (caught + missed + timeout) * 100.
+#
+# `timeout` sits in the DENOMINATOR, not on the bench: a mutant that hangs
+# the suite was not detected either, so counting it as neutral would reward
+# a change that turns a clean failure into a hang. (This line used to read
+# `caught / (caught + missed)`, contradicting both the code below and the
+# per-file notes immediately after it — a reader computing the ratio by hand
+# from real artifacts would get a different number than the gate did.)
 #
 # What counts as what (cargo-mutants' own outcome files):
 #   caught.txt   — a test failed on the mutant. Counts toward the score.

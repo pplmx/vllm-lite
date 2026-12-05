@@ -29,7 +29,13 @@ exclude_re = [
 
   # The verifier's bounds guard cannot trigger: measured `end` maxes out at
   # `logits_len - vocab`, so `>` and `>=` agree everywhere.
-  'verify\.rs:179:40: replace > with >=',
+  #
+  # This was `179:40` until a doc-comment block added two lines above the
+  # guard and shifted it to 181. The line number is part of the pattern on
+  # purpose, so the move surfaced as STALE from
+  # `scripts/check_mutant_exclusions.py` rather than silently re-pointing at
+  # whatever code now happens to sit on 179.
+  'verify\.rs:181:40: replace > with >=',
 
   # `min(cap, cap) == cap`: the exactly-one-chunk case returns the same count
   # through either branch.

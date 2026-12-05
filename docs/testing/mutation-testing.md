@@ -309,13 +309,19 @@ When v31 picks this up, the workflow would be:
 ## Mutation Score Definition
 
 ```text
-mutation_score = caught / (caught + missed) * 100
+mutation_score = caught / (caught + missed + timeout) * 100
 ```
 
 `caught` = mutation detected (test failed when mutation was applied)
 `missed` = mutation survived (no test failed when mutation was applied)
 `unviable` = mutation doesn't compile (counted separately, not in score)
-`timeout` = test timed out (counted as conservative score exclusion)
+`timeout` = test timed out — counted in the denominator alongside `missed`,
+because a hang is equally an undetected mutation. Counting it as neutral
+would reward a change that turns a clean failure into a hang.
+
+`scripts/check_mutation_score.sh` implements exactly this; its header used to
+state the two-term form while the code computed the three-term one, so the
+documented and enforced numbers could disagree.
 
 ## See also
 

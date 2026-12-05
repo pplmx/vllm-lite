@@ -135,6 +135,31 @@ jobs:
               sys.exit(1)
           "
 
+      - name: Mutation exclusion rot check
+        # `.cargo/mutants.toml`'s `exclude_re` patterns are LINE-ANCHORED on
+        # purpose: if a refactor moves the code, the pattern must stop matching
+        # so the exclusion lapses loudly instead of silently widening to cover
+        # whatever now sits on that line. That safety property is only real if
+        # something checks it — and nothing did, so the list could rot freely.
+        # It already had: adding two doc-comment lines above the verifier's
+        # bounds guard shifted it from 179 to 181, and the exclusion for it
+        # stopped matching with no signal anywhere.
+        #
+        # Cheap enough for every PR (~25 s, no compile): it shells out to
+        # `cargo mutants --list` per distinct source file in the patterns.
+        # Bundled with the doc-coverage gate because both live in the same
+        # "documentation/tooling honesty" bucket.
+        run: python3 scripts/check_mutant_exclusions.py
+
+      - name: Mutation score gate self-test
+        # `scripts/check_mutation_score.sh` decides the nightly mutation job's
+        # verdict, and it had no tests. Its header also advertised
+        # `caught / (caught + missed)` while the code divided by
+        # `caught + missed + timeout`, so hand-checking the gate gave a
+        # different number than the gate did. The tests run against synthetic
+        # artifact directories: sub-second, no scan, no compile.
+        run: bash scripts/test_check_mutation_score.sh
+
       - name: Security audit
         # Fail on warnings (matches `just audit`); RUSTSEC-2024-0436 (paste,
         # deep transitive via candle-core/gemm) is an accepted-risk INFO
