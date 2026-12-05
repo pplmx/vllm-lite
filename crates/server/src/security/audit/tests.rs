@@ -109,3 +109,35 @@ async fn test_ring_buffer_stays_bounded_and_ordered_under_load() {
         "the most recent event must be last"
     );
 }
+
+/// The audit timestamp must be a REAL RFC-3339 instant, not empty and not a
+/// placeholder.
+///
+/// `rfc3339_now` feeds `AuditEvent::timestamp`, which an operator uses to order
+/// events during an incident. `cargo mutants` replaced its body with
+/// `String::new()` and with `"xyzzy".into()`; both survived, because no test
+/// looked at the field. An audit trail with a blank or fixed timestamp is not
+/// forensically usable, so this pins both properties: the string parses as
+/// RFC-3339, and it is within a minute of the wall clock.
+#[tokio::test]
+async fn timestamp_is_a_real_rfc3339_instant_near_now() {
+    use time::OffsetDateTime;
+    use time::format_description::well_known::Rfc3339;
+
+    let logger = AuditLogger::new(8);
+    logger.log_auth_success("alice", "req-1").await;
+
+    let events = logger.get_events().await;
+    let ts = &events[0].timestamp;
+
+    let parsed = OffsetDateTime::parse(ts, &Rfc3339)
+        .unwrap_or_else(|e| panic!("audit timestamp {ts:?} must parse as RFC-3339: {e}"));
+
+    let now = OffsetDateTime::now_utc();
+    let skew = (now - parsed).abs();
+    assert!(
+        skew < time::Duration::minutes(1),
+        "audit timestamp {ts:?} must be near now (skew {skew}); a fixed or \
+         empty timestamp breaks incident ordering"
+    );
+}
