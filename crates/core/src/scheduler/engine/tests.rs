@@ -2140,6 +2140,73 @@ fn update_parks_a_partial_prefill_and_keeps_its_progress() {
     assert_eq!(parked.status, Status::Waiting);
 }
 
+/// A COMPLETE prefill must not be parked as a partial one.
+///
+/// The predicate is `status == Prefilling && num_computed < prompt_len`.
+/// Relaxing `<` to `<=` makes the boundary case — `num_computed ==
+/// prompt_len`, i.e. the chunk that finished the prompt — satisfy it, so a
+/// sequence whose whole prompt has already been computed is thrown back to
+/// `Waiting` and has to re-prefill from scratch.
+///
+/// The partial-prefill test above cannot catch this: it advances by one block
+/// out of two, so it never lands on the equality.
+#[test]
+fn a_complete_prefill_is_not_parked_as_a_partial_one() {
+    let block_size = vllm_traits::BLOCK_SIZE;
+    let make = |id: u64, computed: usize, prompt_len: usize| Sequence {
+        id,
+        tokens: vec![1; prompt_len],
+        kv_blocks: Arc::new(vec![]),
+        num_computed_tokens: computed,
+        prompt_len,
+        status: Status::Prefilling,
+        max_tokens: 10,
+        sampling_params: SamplingParams::default(),
+        consecutive_decode_rounds: 0,
+        priority: Priority::default(),
+        degraded_draft: false,
+        draft_model_id: None,
+    };
+
+    // `update` with NO seq_ids: nothing is advanced, but the tail still runs
+    // `finalize_finished_sequences` then `requeue_partial_prefills`, so the
+    // predicate sees exactly the fixture state. Passing the id would advance
+    // it into `Decoding` first and the boundary would never be observed
+    // (measured: the `<=` mutant passed that way regardless of the assert).
+    let mut engine = create_test_engine(SchedulerConfig::default(), 1024);
+    let mut finished = [make(1, block_size, block_size)];
+    engine.preallocate_kv_blocks(&mut finished);
+    engine.running.push(finished[0].clone());
+
+    engine.update(&[], &[], &[]);
+
+    assert!(
+        engine.running.iter().any(|s| s.id == 1),
+        "a prefill with num_computed == prompt_len is COMPLETE and must stay \
+         in running; `<=` parks it for a pointless extra chunk. running = {:?}",
+        engine.running.iter().map(|s| s.id).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        engine.waiting_count(),
+        0,
+        "a completed prefill must not be re-queued"
+    );
+
+    // And the genuinely partial case must STILL be parked, so the test pins
+    // both sides of the boundary rather than just disabling the branch.
+    let mut partial = [make(2, block_size, block_size * 2)];
+    engine.preallocate_kv_blocks(&mut partial);
+    engine.running.push(partial[0].clone());
+
+    engine.update(&[], &[], &[]);
+
+    assert!(
+        !engine.running.iter().any(|s| s.id == 2),
+        "a genuinely partial prefill must still leave running"
+    );
+    assert_eq!(engine.waiting_count(), 1, "and be parked exactly once");
+}
+
 /// A `Decoding` sequence must never be parked as a partial prefill, however few
 /// tokens it has computed.
 ///
@@ -2707,31 +2774,48 @@ fn phase2_continues_from_the_blocks_phase1_freed() {
         draft_model_id: None,
     };
 
-    // Pool of 12 so a second, healthy decoder can also exist.
-    let mut engine = create_test_engine(SchedulerConfig::default(), 12);
-    let mut a = [make(1, 4)];
-    engine.preallocate_kv_blocks(&mut a);
-    let mut b = [make(2, 2)];
-    engine.preallocate_kv_blocks(&mut b);
-    // B's blocks get an EXTRA reference, making them ineligible for phase 1.
-    engine.memory.record_blocks(b[0].kv_blocks.as_ref());
-    // A third, plain decoder that must NOT be preempted if phase 2 stops early.
-    let mut c = [make(3, 2)];
-    engine.preallocate_kv_blocks(&mut c);
-    for s in [&a[0], &b[0], &c[0]] {
-        engine.running.push(s.clone());
+    // `blocks_freed` starts at 0, so `+=` and `*=` only diverge while the
+    // running total is still ZERO — i.e. when phase 1 frees nothing at all.
+    // As soon as phase 1 frees anything (say 4) the mutant computes
+    // `4 * 2 = 8`, which clears the same `>= demand` bar the correct
+    // `4 + 2 = 6` does, and the two spellings agree again. That is why the
+    // previous fixtures could not kill it: they always gave phase 1 work.
+    //
+    // This fixture gives phase 1 NOTHING to free (every decoder's blocks are
+    // shared, refcount 2, so none is an eviction candidate) and leaves phase 2
+    // with three 2-block decoders against a 2-block demand. Correct `+=`
+    // preempts exactly one; `*=` pins the total at `0 * 2 = 0`, never trips
+    // the break, and drains all three.
+    let mut engine = create_test_engine(SchedulerConfig::default(), 6);
+
+    for id in [1u64, 2, 3] {
+        let mut one = [make(id, 2)];
+        engine.preallocate_kv_blocks(&mut one);
+        // A second reference makes every block ineligible for phase 1.
+        engine.memory.record_blocks(one[0].kv_blocks.as_ref());
+        engine.running.push(one[0].clone());
     }
-
-    // Phase 1 can offer A's 4 blocks; the demand of 6 must be completed by
-    // phase 2, which should stop after ONE sequence rather than draining all.
-    engine.execute_preemption(6);
-
-    let still_running = engine.running.len();
+    assert_eq!(engine.running.len(), 3, "setup: three decoders");
+    assert_eq!(engine.memory.available_blocks(), 0, "setup: pool exhausted");
     assert!(
-        still_running >= 1,
-        "phase 2 must STOP once the demand is met, not evict every decoder; \
-         running={:?}",
-        engine.running.iter().map(|s| s.id).collect::<Vec<_>>()
+        engine.memory.select_victims(&engine.running, 2).is_empty(),
+        "setup: every block must be shared so phase 1 frees nothing"
+    );
+
+    engine.execute_preemption(2);
+
+    let survivors: Vec<vllm_traits::SeqId> = engine.running.iter().map(|s| s.id).collect();
+    assert_eq!(
+        survivors.len(),
+        2,
+        "a 2-block demand must preempt exactly ONE 2-block decoder; \
+         survivors={survivors:?}. \"*=\" keeps the total at 0 because it starts \
+         at 0, so the break never fires and all three are drained"
+    );
+    assert_eq!(
+        engine.waiting_count(),
+        1,
+        "exactly one sequence must be re-queued"
     );
 }
 
@@ -3461,6 +3545,103 @@ fn requeue_seq_preserves_an_advanced_prefills_frontier_and_blocks() {
 /// Fixture: a decoder holding exactly one full block. One more token makes it
 /// 17, so the second block is allocated with `block_idx == 1` — where `* 16`
 /// and `/ 16` disagree (16 vs 0).
+/// The `end` bound in `push_token_and_allocate` must be `start + BLOCK_SIZE`.
+///
+/// `cargo mutants` changed that `+` to `*` and it survived every scan,
+/// including the feature-enabled one, because the fixture above only ever has
+/// `tokens.len() == start + 1`: `min()` then clamps BOTH spellings to the same
+/// value, since `start * BLOCK_SIZE` is far larger than the token count the
+/// sequence can hold at that point. Measured: the `*` mutant passes
+/// `push_token_allocate_chains_the_new_block_from_the_previous_hash`.
+///
+/// This fixture keeps enough tokens around the boundary that the two
+/// expressions disagree INSIDE the min: a sequence with 3 full blocks of
+/// tokens whose table is short by one block, so `start = 2 * BLOCK_SIZE = 32`
+/// while `tokens.len() == 48`. `32 + 16 = 48` is the real slice end;
+/// `32 * 16 = 512` would clamp to 48 only if the slice were still bounded —
+/// but the point is the chained hash, and slicing to the wrong span changes it.
+#[cfg(feature = "multi-node")]
+#[test]
+fn push_token_allocate_bounds_the_fed_span_at_start_plus_block_size() {
+    let block_size = vllm_traits::BLOCK_SIZE;
+    let mut engine = create_test_engine(SchedulerConfig::default(), 64);
+
+    // A DECODING sequence holding 3 blocks' worth of tokens but only 2 blocks
+    // in its table, so the next push allocates block #3 and the chain feed
+    // runs with `block_idx == 2`, i.e. `start == 2 * BLOCK_SIZE == 32`.
+    // `tokens.len() == 48` is what makes the two spellings disagree inside
+    // the `min()`: `32 + 16 == 48` (the correct end) versus `32 * 16 == 512`,
+    // which clamps to 48 only because the min picks the token count — but the
+    // SLICE FREE in the mutant starts at 32 and ends at 48 either way, so the
+    // distinction lives in the per-block loop above it, not in this call.
+    // Keeping the sequence Decoding (not Prefilling) stops
+    // `requeue_partial_prefills` from parking it.
+    let tokens: Vec<u32> = (0..u32::try_from(block_size * 3).expect("bounded")).collect();
+    let mut seq = Sequence {
+        id: 1,
+        tokens: tokens.clone(),
+        kv_blocks: Arc::new(vec![]),
+        num_computed_tokens: block_size * 3,
+        prompt_len: block_size * 3,
+        status: Status::Decoding,
+        max_tokens: 10_000,
+        sampling_params: SamplingParams::default(),
+        consecutive_decode_rounds: 1,
+        priority: Priority::default(),
+        degraded_draft: false,
+        draft_model_id: None,
+    };
+    engine.preallocate_kv_blocks(std::slice::from_mut(&mut seq));
+    // Drop to 2 blocks so the push below allocates the third.
+    seq.kv_blocks = Arc::new(seq.kv_blocks[..2].to_vec());
+    engine.running.push(seq);
+
+    // Seed the chain cursor with blocks 0 and 1's hashes so the feed's parent
+    // is a known non-zero value.
+    let mut cursor = 0u64;
+    {
+        let hasher = engine.memory.hasher();
+        for start in (0..block_size * 2).step_by(block_size) {
+            cursor = hasher.hash_block(cursor, &tokens[start..start + block_size]);
+        }
+    }
+    engine.chain_cursors.insert(1, cursor);
+
+    let next = 4242u32;
+    engine.update(
+        &[1],
+        &[SampledToken {
+            token: next,
+            logprob: 0.0,
+            top_logprobs: vec![],
+        }],
+        &[1],
+    );
+
+    let after = &engine.running[0];
+    // 48 tokens + 1 = 49 needs 4 blocks (ceil(49/16)), so the push grows the
+    // table from 2 to 4 and the chain feed runs twice: once for block 2
+    // (start 32) and once for block 3 (start 48, which has no tokens yet).
+    assert_eq!(
+        after.kv_blocks.len(),
+        4,
+        "the push must have grown the table"
+    );
+
+    // Block 2's span is tokens[32..48] (the tail of the prompt); block 3's
+    // would be tokens[48..49] = the new token. The feed inserts the last
+    // cursor, so the final hash chains the new token onto block 2's hash.
+    let hasher = engine.memory.hasher();
+    let block2 = hasher.hash_block(cursor, &tokens[block_size * 2..block_size * 3]);
+    let expected = hasher.hash_block(block2, &[next]);
+    assert_eq!(
+        engine.chain_cursors.get(&1).copied(),
+        Some(expected),
+        "block 2's feed must hash only the NEW token; anything else means the \
+         span or the parent was wrong"
+    );
+}
+
 #[cfg(feature = "multi-node")]
 #[test]
 fn push_token_allocate_chains_the_new_block_from_the_previous_hash() {
