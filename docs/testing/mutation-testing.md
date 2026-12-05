@@ -66,6 +66,12 @@ to non-cuda-graph build) that asserts `!engine.cuda_graph_enabled()`. The
 mutation is now caught. See `docs/testing/mutation-engine-baseline.md` for
 the full triage and `ca4b8c2` for the commit.
 
+**Follow-up (done):** the broken test itself is gone from the default-feature
+build — `158d4704` put `test_end_to_end_engine_with_cuda_graph_config` behind
+`#[cfg(feature = "cuda-graph")]` and `6a573ca9` made it capture a graph before
+asserting readiness. `--baseline skip` was therefore dropped from `just
+mutants`; see "Direct `cargo mutants` invocation" below for the verification.
+
 ## Scope (v30.0 K)
 
 In-scope modules:
@@ -122,19 +128,25 @@ consistent flags:
 cargo mutants \
     --package vllm-core \
     --file crates/core/src/MODULE_OR_FILE \
-    --timeout 30 \
+    --timeout 60 \
     --jobs 8 \
     --output .mutants-out/ \
-    --baseline skip \      # works around cuda_graph_integration.rs:148
     --shuffle
 ```
 
-**Why `--baseline skip`?** A pre-existing test failure
-(`test_end_to_end_engine_with_cuda_graph_config` at
-`crates/core/tests/cuda_graph_integration.rs:148`) blocks cargo-mutants'
-default baseline check. The flag skips the pre-mutation baseline run, but
-mutations are still tested individually. **TODO (v31+):** repair the test
-so we can drop `--baseline skip`.
+**`--baseline skip` is gone, and should not come back.** It used to work around
+`test_end_to_end_engine_with_cuda_graph_config`, which asserted CUDA-graph
+readiness in a build that never captured a graph. `158d4704` gated that test
+behind `#[cfg(feature = "cuda-graph")]` and `6a573ca9` made it capture before
+asserting, so the default-feature build the scan runs no longer contains it.
+Verified on the unmutated tree (`Baseline: Success` in `outcomes.json`) for
+`sampling.rs`, `engine/**`, `scheduler/**`, `scheduler/policy` and
+`speculative/**` under default features, plus `engine/cuda_graph.rs` under
+`--features cuda-graph` and `--all-features`.
+
+The baseline run is what proves the suite you are mutating against passes. With
+`--baseline skip` a broken suite silently produced a score; now a red suite
+aborts the scan.
 
 ## Feature-gated code: scan with the feature ON
 
@@ -224,6 +236,23 @@ that compiles them: the `cuda-graph` copy through
 `EngineBuilder::with_cuda_graph_executor`, the stubs through a trace-capture
 assertion on their `tracing::warn!`.
 
+> **`--features X` is not `--all-features`.** `just mutants-cfg-pair` used to
+> pass both flags to the "feature on" run. `--all-features` wins, so that run
+> compiled EVERY feature and was labelled as if it compiled `X` alone. It only
+> looked right because the files at hand have a single cfg. The flag is gone
+> from the recipe; a scan now means exactly what it says.
+>
+> **A cfg gate on the TEST is as good as no test.** `cuda_graph_enabled_follows_
+> the_executor` — the only test that drives `EngineBuilder::with_cuda_graph_
+> executor` — was gated on `all(feature = "cuda-graph", feature = "multi-node")`
+> although it never touches `multi-node`. The `--features cuda-graph` scan
+> therefore could not see it, and `set_cuda_graph_executor -> ()` survived both
+> the ON and the OFF scan — the one thing that is supposed to be impossible. It
+> was NOT an equivalence: narrowing the gate to `feature = "cuda-graph"` dropped
+> the ON scan's survivors from 3 to 2 and the mutant is now caught. Keep test
+> cfg gates to the features the test actually exercises; an over-broad gate
+> silently deletes the test from every build that does not set all of them.
+
 Re-measured on the WHOLE `engine/**` module (228 mutants under `--all-features`)
 and on its three `cfg`-pair files alone (`cuda_graph.rs`, `distributed_kv.rs`,
 `graph_step.rs` — 31 mutants under default features):
@@ -294,17 +323,14 @@ one into a clean failure is a harness-level per-test timeout, which is a
 
 ## CI Integration
 
-**Deferred to v31.** Local runs are the source of truth in v30.0. Reasons:
+Nightly, not per-PR: `.github/workflows/mutation-nightly.yml` scans four short
+modules on a daily cron against per-module score floors (see the matrix in the
+workflow). A full `scheduler/**` scan takes ~16 min on 8 cores here, which is
+too much latency for a PR gate; per-PR runs stay at `just mutants-ci MODULE
+BASELINE_PCT` when a change touches mutated code.
 
-- A full scheduler scan takes ~5 min on 8 cores; the broader multi-module
-  scans needed for regression detection would exceed GitHub Actions free
-  tier time budget.
-- `--baseline skip` workaround adds noise that complicates CI gating.
-
-When v31 picks this up, the workflow would be:
-
-1. On PR: run `just mutants-ci scheduler 99` (fast, single-module check)
-2. Nightly: run full multi-module scan, post results to a comment
+The nightly job runs without `--baseline skip`, so a broken baseline fails the
+cron instead of being folded into the score.
 
 ## Mutation Score Definition
 

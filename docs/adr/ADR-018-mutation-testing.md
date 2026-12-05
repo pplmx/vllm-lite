@@ -46,15 +46,10 @@ Workflow:
 - Local development: `just mutants MODULE` for a fast (~1-5 min) scan
 - PR-time check: `just mutants-ci MODULE BASELINE_PCT` fails if mutation
   score regresses below baseline
-- CI integration: deferred to v31 (scan time + `--baseline skip`
-  workaround adds noise)
-
-Known workaround: `--baseline skip` flag bypasses cargo-mutants'
-default pre-mutation baseline test run. Necessary because of a
-pre-existing broken test in `cuda_graph_integration.rs:148` (cfg-gated
-test fix added in K-2.3, but the OTHER broken test
-`test_end_to_end_engine_with_cuda_graph_config` still fails on
-non-cuda-graph baseline). Repair tracked as v31 follow-up.
+- CI integration: nightly (`mutation-nightly.yml`) on four short modules
+  against per-module score floors; per-PR runs stay manual because a
+  full `scheduler/**` scan takes ~16 min
+- The baseline run is **never** skipped (see "Amendment" below)
 
 Mutation score formula:
 
@@ -82,12 +77,29 @@ Easier:
 
 Harder / new risks:
 
-- `--baseline skip` workaround masks real test failures; v31 must
-  repair the underlying broken test.
 - Scan time grows with module size; a full multi-module scan is ~10-30
   min on 8 cores, exceeding free-tier CI minutes.
 - Equivalent mutant classification is manual (no automated detector);
   triage adds reviewer burden.
+
+## Amendment (2026-12-06): `--baseline skip` removed
+
+The workaround described in the Context section no longer applies and was
+deleted from `just mutants`. The broken test
+(`test_end_to_end_engine_with_cuda_graph_config`) now only runs in a
+`#[cfg(feature = "cuda-graph")]` build (`158d4704`) and captures a graph
+before asserting readiness (`6a573ca9`), so the default-feature build that the
+scan mutates no longer contains it.
+
+Verified by rescanning without the flag — `Baseline: Success` for
+`sampling.rs`, `engine/**`, `scheduler/**`, `scheduler/policy` and
+`speculative/**` under default features, plus `engine/cuda_graph.rs` under
+both `--features cuda-graph` and `--all-features`.
+
+This matters beyond tidiness: with `--baseline skip` a red suite still produced
+a mutation score, so a scan could report "N caught, 0 missed" about a build
+that did not pass its own tests. The baseline run is the only check that ties a
+score to a green suite, so it is now load-bearing rather than optional.
 
 ## Alternatives considered
 

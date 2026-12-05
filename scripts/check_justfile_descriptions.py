@@ -16,6 +16,9 @@ summary as the last line.
 
 Run:
     python3 scripts/check_justfile_descriptions.py
+
+It also rejects a comment placed inside a backslash continuation, which `just`
+accepts and `--list` displays happily but bash mis-executes at runtime.
 """
 
 from __future__ import annotations
@@ -51,9 +54,55 @@ FRAGMENT_START = re.compile(
 # positive appears — the rule above is deliberately narrow.
 ALLOW = set()
 
+# A backslash continuation, possibly followed by trailing spaces.
+CONTINUES = re.compile(r"\\\s*$")
+
+
+def check_continuation_comments(lines: list[str]) -> list[tuple[int, str]]:
+    """Find comments inside a backslash continuation.
+
+    bash joins a continued logical line BEFORE stripping comments, so
+
+        cargo mutants \\
+            --package vllm-core \\
+            # why the next flag exists
+            --timeout 60 \\
+
+    drops `--timeout 60` into the comment and then runs `--timeout` as its own
+    command: `--timeout: command not found`, exit 127. `just --list` is
+    unaffected because the recipe still parses, so only a real invocation
+    fails — and `just mutants MODULE` failed after already doing the scan.
+
+    Returns (line number, comment text) for each offending comment.
+    """
+    found: list[tuple[int, str]] = []
+    for idx, line in enumerate(lines):
+        if not CONTINUES.search(line):
+            continue
+        # Step over blank continuation lines to the first real one.
+        j = idx + 1
+        while j < len(lines) and lines[j].strip() == "":
+            j += 1
+        if j < len(lines) and lines[j].lstrip().startswith("#"):
+            found.append((j + 1, lines[j].strip()))
+    return found
+
 
 def main() -> int:
     lines = JUSTFILE.read_text().splitlines()
+
+    continuation_comments = check_continuation_comments(lines)
+    if continuation_comments:
+        print("comments inside a backslash continuation:", file=sys.stderr)
+        for lineno, text in continuation_comments:
+            print(f"  justfile:{lineno}: {text!r}", file=sys.stderr)
+        print(
+            "\nbash joins the continued line before stripping comments, so this"
+            " comment swallows the next flag and the flag after it runs as a"
+            " command. Move the comment above the command.",
+            file=sys.stderr,
+        )
+        return 1
 
     recipes: list[tuple[str, int]] = []
     for idx, line in enumerate(lines):

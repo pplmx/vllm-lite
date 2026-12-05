@@ -81,6 +81,14 @@ jobs:
         #     regression in the four live mutants trips it while leaving room
         #     for that known pair.
         #
+        #     Re-measured 2026-12-06 after narrowing the cfg gate on
+        #     `cuda_graph_enabled_follows_the_executor` from
+        #     `all(cuda-graph, multi-node)` to `cuda-graph`: still 4 caught / 2
+        #     missed HERE (the two stubs), but the `--features cuda-graph` scan
+        #     went from 3 survivors to 2. Before the fix
+        #     `set_cuda_graph_executor -> ()` survived BOTH the feature-on and
+        #     the default scan -- an over-broad test gate, not an equivalence.
+        #
         # engine/spec_dispatch was added after a manual scan of the
         # module found a surviving mutant that mattered: flipping
         # `completes_stop || ended_on_stop` to `&&` in
@@ -137,10 +145,15 @@ jobs:
       # that line is inside a `#[cfg(feature = "cuda-graph")]`
       # test, so under default features (the only feature set the
       # scan uses) the test is gated out and does not contribute to
-      # baseline. If a future scan surfaces a baseline failure,
-      # `--baseline skip` is still available as a one-line escape
-      # hatch — and the per-PR `ci` job's `cargo nextest run` will
-      # have already caught the underlying test failure separately.
+      # baseline. That test has since been made feature-gated AND fixed
+      # to capture before it asserts readiness, so the local `just
+      # mutants` recipe dropped the flag too; all five scanned scopes
+      # report `Baseline: Success` without it.
+      #
+      # Do not reintroduce `--baseline skip` here as an escape hatch: a
+      # baseline failure means the suite being mutated does not pass, and
+      # skipping it turns the score into a number about a broken build.
+      # A red baseline should fail the cron so the suite gets fixed.
       #
       # `module.path` is fed to `--file`, which is a glob; directory-shaped
       # entries get a `/**/*.rs` glob (see the comment on the step below).

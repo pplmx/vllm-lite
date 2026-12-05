@@ -1648,7 +1648,7 @@ fn engine_and_builder_debug_name_their_fields() {
 /// constant `false` silently disables the fast path for every deployment and a
 /// constant `true` sends unmapped shapes into graph replay.
 #[test]
-#[cfg(all(feature = "cuda-graph", feature = "multi-node"))]
+#[cfg(feature = "cuda-graph")]
 fn cuda_graph_enabled_follows_the_executor() {
     use vllm_traits::{BatchOutput, GraphExecutionError};
 

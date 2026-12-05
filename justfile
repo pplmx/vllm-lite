@@ -371,19 +371,20 @@ fuzz-repro TARGET CRASH:
 # - For single files: pass `sampling.rs` (include the extension)
 # NOTE: First run downloads and caches mutants tool (~minutes), subsequent
 # runs reuse the cache. A full scheduler scan takes ~30-60 min on 4 cores.
-# `--baseline skip` works around a pre-existing test failure in
-# cuda_graph_integration.rs:148 — fix the test in v31+ to drop this flag.
 #
-# Update (P13): the nightly mutation workflow
-# (.github/workflows/mutation-nightly.yml) drops `--baseline skip`
-# and verified that the baseline passes for sampling.rs under
-# default features (135 mutants, 60 caught, 73 missed, 2 unviable).
-# Line 148 of cuda_graph_integration.rs is inside a
-# `#[cfg(feature = "cuda-graph")]` test, so under default features
-# (which the scan uses) it does not contribute to baseline. The
-# flag is kept here as a safety net for developers with broken
-# tests in progress; CI is the ground truth for "does the scan
-# baseline pass".
+# This recipe does NOT pass `--baseline skip`. The flag used to work around
+# `test_end_to_end_engine_with_cuda_graph_config`, which asserted CUDA-graph
+# readiness in a build that never captured a graph. That test became
+# `#[cfg(feature = "cuda-graph")]`-gated (and now captures before asserting),
+# so it no longer runs in the default-feature build the scan uses. Verified
+# green on the unmutated tree for sampling.rs, engine/**, scheduler/policy
+# and speculative/** under default features, plus engine/cuda_graph.rs under
+# `cuda-graph` and `--all-features`.
+#
+# Keeping the baseline check is the point: it is the only thing that tells
+# you the suite you are mutating against actually passes. A failing baseline
+# now stops the scan loudly instead of producing a score computed from a
+# broken suite.
 # Run a mutation scan over one module (e.g. `just mutants scheduler/policy`).
 mutants MODULE:
     #!/usr/bin/env bash
@@ -403,16 +404,21 @@ mutants MODULE:
         echo "Path not found: $TARGET (or ${TARGET}.rs)" >&2
         exit 1
     fi
+    # 60s, not 30s: `--timeout` bounds a mutant's whole build+test cycle, and
+    # under parallel jobs the build contention pushes that past 30s, yielding
+    # bogus TIMEOUTs that read as undetected mutants.
+    #
+    # Do NOT put a comment inside the continuation list below: bash removes the
+    # backslash-newline first, so the comment swallows the rest of the logical
+    # line and the following flag becomes a command. That is exactly how
+    # `--timeout 60` came to be executed as a command (exit 127) after the
+    # recipe had already run the whole scan.
     cargo mutants \
         --package vllm-core \
         "$FILE_ARGS" \
-        # 60s, not 30s: `--timeout` bounds a mutant's whole build+test cycle,
-        # and under parallel jobs the build contention pushes that past 30s,
-        # yielding bogus TIMEOUTs that read as undetected mutants.
         --timeout 60 \
         --jobs $(($(nproc) > 8 ? 8 : $(nproc))) \
         --output .mutants-out/ \
-        --baseline skip \
         --shuffle
 
 # Run a mutation scan with a cargo feature enabled.
@@ -472,9 +478,19 @@ mutants-cfg-pair FILE FEATURE:
         exit 1
     fi
     JOBS=$(($(nproc) > 8 ? 8 : $(nproc)))
+    # `cargo mutants --output DIR` creates DIR but not DIR's parent, so both
+    # runs used to die with "create output parent directory" on a clean tree
+    # and, because each is `|| true`, the script then reported "no survivors"
+    # for a scan that never ran. Create the parent explicitly.
+    mkdir -p .mutants-out
     echo "== {{FILE}} with --features {{FEATURE}} (live = the feature copy)"
+    # No `--all-features` here: passing it alongside `--features FEATURE`
+    # makes cargo build every feature, which is a DIFFERENT compilation unit
+    # from "default + FEATURE". The two are equivalent only for a module whose
+    # single cfg is FEATURE, and silently so — the scan would be labelled
+    # "with --features X" while compiling everything.
     cargo mutants --package vllm-core --file="$TARGET" \
-        --features {{FEATURE}} --all-features --timeout 60 --jobs "$JOBS" \
+        --features {{FEATURE}} --timeout 60 --jobs "$JOBS" \
         --output .mutants-out/on/ --shuffle || true
     echo
     echo "== {{FILE}} with DEFAULT features (live = the not(...) copy)"
@@ -484,18 +500,33 @@ mutants-cfg-pair FILE FEATURE:
     echo "== survivors per run (a line in ON is normally dead in OFF and vice versa)"
     for run in on off; do
         echo "-- $run"
-        jq -r '.[] | select(.status == "SURVIVED") | "\(.file):\(.span.start_line)  \(.mutant_name)"' \
-            .mutants-out/$run/mutants.out/mutants.json 2>/dev/null || echo "   (no scan output)"
+        # Read `missed.txt`, not `mutants.json`: cargo-mutants 27.x's
+        # `mutants.json` lists each mutant's diff/span/replacement and carries
+        # NO outcome field, so `select(.status == "SURVIVED")` matched nothing
+        # and this loop printed nothing even with survivors. The outcomes live
+        # in the per-category .txt files.
+        if [ -s .mutants-out/$run/mutants.out/missed.txt ]; then
+            cat .mutants-out/$run/mutants.out/missed.txt
+        else
+            echo "   (no survivors, or no scan output)"
+        fi
     done
 
+# Survivors come from `missed.txt` / `timeout.txt`, not from `mutants.json`:
+# cargo-mutants 27.x writes no outcome field into `mutants.json`, so the
+# previous `select(.status == "SURVIVED")` always printed nothing.
 # Render a human-readable summary of the latest mutation scan.
 mutants-report:
     @test -d .mutants-out/mutants.out || (echo "no .mutants-out/mutants.out/ — run \`just mutants MODULE\` first"; exit 1)
-    @if [ -f .mutants-out/mutants.out/mutants.json ]; then \
-        jq -r '.[] | select(.status == "SURVIVED") | "\(.file):\(.span.start_line)  \(.mutant_name)"' \
-            .mutants-out/mutants.out/mutants.json | head -30; \
+    @if [ -s .mutants-out/mutants.out/missed.txt ] || [ -s .mutants-out/mutants.out/timeout.txt ]; then \
+        for outcome in missed timeout; do \
+            if [ -s .mutants-out/mutants.out/$outcome.txt ]; then \
+                echo "=== $outcome ==="; \
+                head -30 .mutants-out/mutants.out/$outcome.txt; \
+            fi; \
+        done; \
     else \
-        echo "mutants.json not found; check .mutants-out/mutants.out/ contents"; \
+        echo "no undetected mutants"; \
     fi
 
 # Remove the mutation output directory.

@@ -3,7 +3,7 @@
 **Date:** 2026-06-28
 **Tool:** cargo-mutants v27.1.0
 **Scope:** `crates/core/src/engine/**` (~1300 LOC across 12 files)
-**Command:** `cargo mutants --package vllm-core --file crates/core/src/engine/*.rs … --baseline skip --shuffle`
+**Command:** `cargo mutants --package vllm-core --file 'crates/core/src/engine/**/*.rs' … --shuffle`
 **Wall-clock:** ~2 minutes (157 mutants)
 
 > **Note on scope:** The task brief listed 5 files (mod, ctor, graph_step,
@@ -12,15 +12,13 @@
 > (dispatch, drafts, verify, warmup). `cargo mutants` was passed the
 > directory, so all 12 files were scanned.
 >
-> **Note on `--baseline skip`:** The `just mutants` recipe uses
-> `--baseline skip` as a documented workaround for a pre-existing
-> baseline-test failure at `crates/core/tests/cuda_graph_integration.rs:148`
-> (`assert!(engine.cuda_graph_enabled())`) in
-> `test_end_to_end_engine_with_cuda_graph_config`. Without that flag,
-> the unmutated build itself fails its own test suite. The K-2.3 fix
-> closes the mutation gap (see "Resolution (K-2.3)") but does not
-> remove the underlying baseline failure, so `--baseline skip` is
-> still required.
+> **Note on `--baseline skip` (historical):** the flag was needed because
+> `test_end_to_end_engine_with_cuda_graph_config` failed on the unmutated
+> default-feature build. It has since been dropped: `158d4704` gated the test
+> behind `#[cfg(feature = "cuda-graph")]`, and `6a573ca9` made it capture a
+> graph before asserting readiness. Rescanning `engine/**` without the flag
+> reports `Baseline: Success` (228 mutants, 38 missed, 165 caught, 25
+> unviable) — see the closing note at the end of this document.
 
 ## Summary
 
@@ -104,8 +102,8 @@ runs without the `cuda-graph` feature. The only such assertion,
 *opposite* — it asserted `engine.cuda_graph_enabled()` is `true` while
 constructing an Engine under the non-cuda-graph feature. That
 assertion therefore failed on the baseline (the unmutated, non-cuda-graph
-build always returns `false`). The `just mutants` recipe passes
-`--baseline skip` so cargo-mutants doesn't bail out before scanning;
+build always returns `false`). The `just mutants` recipe at the time passed
+`--baseline skip` so cargo-mutants didn't bail out before scanning;
 as a side effect, the failing baseline test was ignored by mutation
 detection, leaving the mutation un-caught.
 
@@ -129,17 +127,19 @@ fn test_cuda_graph_disabled_when_feature_off() {
 This test:
 
 - Passes on the unmutated baseline (because `cuda_graph_enabled()` does
-  return `false` without the feature), so it does NOT contribute to the
-  pre-existing baseline-failure that requires `--baseline skip`.
+  return `false` without the feature), so it never contributed to the
+  baseline failure.
 - Catches the `false → true` mutation at `cuda_graph.rs:39` because
   the mutated function would return `true` and the assertion fails.
 
-### Followup (not done in K-2.3)
+### Followup (closed)
 
-The pre-existing `test_end_to_end_engine_with_cuda_graph_config`
-(at `cuda_graph_integration.rs:148`) still fails on the no-cuda-graph
-baseline and continues to require `--baseline skip`. Fixing it is
-tracked separately.
+The pre-existing `test_end_to_end_engine_with_cuda_graph_config` no longer runs
+in a default-feature build: `158d4704` added `#[cfg(feature = "cuda-graph")]`,
+and `6a573ca9` made it capture a graph before asserting readiness (the
+mutation that motivated this report showed `cuda_graph_enabled()` must mean
+"captured and replayable", not "configured"). `--baseline skip` is gone from
+`just mutants`.
 
 ## Timeout Mutants
 
@@ -172,12 +172,8 @@ require no test-side remediation.
 - The engine module's production mutation coverage is complete:
   141 / 141 of every compilable mutation was caught.
 - The pre-existing baseline-failure at
-  `cuda_graph_integration.rs:148`
-  (`test_end_to_end_engine_with_cuda_graph_config` asserts the
-  cuda-graph feature is on while running in a default-features build)
-  remains and still requires `--baseline skip`. This is unrelated to
-  mutation score and is tracked as a separate test-infrastructure
-  cleanup task.
+  `cuda_graph_integration.rs` (then line 148) was closed later by
+  `158d4704` + `6a573ca9`; `--baseline skip` is no longer used.
 
 ## Reproducing
 
@@ -188,8 +184,33 @@ just mutants engine
 ```
 
 The `just mutants` recipe handles the directory-vs-file glob, applies
-`--baseline skip` (mandatory today), and writes artifacts to
-`.mutants-out/`.
+the 60s per-mutant timeout, and writes artifacts to `.mutants-out/`. It does
+not skip the baseline run.
+
+## Rescan after dropping `--baseline skip` (2026-12-06)
+
+Re-ran `engine/**` twice — default features and `--all-features` — with no
+baseline workaround. Both report `Baseline: Success`.
+
+| Build                | Mutants | Caught | Missed | Timeout | Unviable |
+| -------------------- | ------: | -----: | -----: | ------: | -------: |
+| default features     |     228 |    165 |     38 |       0 |       25 |
+| `--all-features`     |     228 |    190 |      5 |       0 |       33 |
+
+Neither row is a usable score on its own: `engine/**` carries `cfg` pairs
+(`cuda-graph`, `multi-node`), and each build compiles exactly one arm, so the
+other arm's mutants are dead code that can never be caught. Checked
+mutation-by-mutation rather than argued from theory:
+
+- all 38 default-build misses are **CAUGHT (29) or UNVIABLE (9)** under
+  `--all-features`;
+- all 5 all-features misses are **CAUGHT (4) or UNVIABLE (1)** in the default
+  build.
+
+So **no mutant survives in both builds**, which is the same invariant
+[`mutation-testing.md`](./mutation-testing.md) §"Current module sweep" records
+for this module. The union of the two runs is the real verdict; score a
+`cfg`-pair module with `just mutants-cfg-pair`, not with a single scan.
 
 Artifacts:
 

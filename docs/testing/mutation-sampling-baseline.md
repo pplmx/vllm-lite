@@ -3,14 +3,15 @@
 **Date:** 2026-06-28
 **Tool:** cargo-mutants v27.1.0
 **Scope:** `crates/core/src/sampling.rs` (343 lines, single file)
-**Command:** `cargo mutants --package vllm-core --file "crates/core/src/sampling.rs" --timeout 30 --jobs $(($(nproc) > 8 ? 8 : $(nproc))) --output .mutants-out/ --baseline skip --shuffle`
+**Command:** `cargo mutants --package vllm-core --file "crates/core/src/sampling.rs" --timeout 60 --jobs $(($(nproc) > 8 ? 8 : $(nproc))) --output .mutants-out/ --shuffle`
 **Wall-clock:** 85 seconds
 
-> **Note on `just mutants sampling`:** The `just mutants` recipe uses a
-> `{{MODULE}}/**/*.rs` glob, which only resolves when `MODULE` is a directory.
-> For single-file targets like `sampling`, invoke `cargo mutants` directly with
-> `--file crates/core/src/<file>.rs`. Consider extending the recipe in v31+
-> to detect file-vs-directory and dispatch accordingly.
+> **Note on `just mutants sampling.rs`:** the recipe dispatches on the shape of
+> `MODULE` — a directory expands to `DIR/**/*.rs`, an existing file is passed
+> through, and a bare stem gets `.rs` appended. Pass `sampling.rs` (with the
+> extension) for a single file. This dispatch was added after the 2026-06-28
+> baseline, when the recipe always used the `/**/*.rs` glob and silently
+> matched nothing for a single file.
 
 ## Summary
 
@@ -94,10 +95,9 @@ rm -rf .mutants-out
 cargo mutants \
     --package vllm-core \
     --file "crates/core/src/sampling.rs" \
-    --timeout 30 \
+    --timeout 60 \
     --jobs $(($(nproc) > 8 ? 8 : $(nproc))) \
     --output .mutants-out/ \
-    --baseline skip \
     --shuffle
 ```
 

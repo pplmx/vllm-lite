@@ -201,6 +201,12 @@ jobs:
         # baseline pass".`), which is what a newcomer sees when they ask the
         # tool what it can do. This gate requires each recipe's last comment
         # line to read as a standalone summary. Sub-second, no compile.
+        #
+        # The same script also rejects a comment inside a backslash
+        # continuation: bash joins the line before stripping comments, so
+        # `just mutants` ran the whole scan and then executed `--timeout 60` as
+        # a command (exit 127). `just --list` parsed it fine, so only a real
+        # invocation revealed it.
         run: python3 scripts/check_justfile_descriptions.py
 
       - name: Documented start command still runs
