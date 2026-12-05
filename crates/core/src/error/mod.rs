@@ -193,15 +193,25 @@ mod tests {
 
     #[test]
     fn test_with_request_id_returns_self() {
+        // No variant carries request_id yet, so the method must return the SAME
+        // error untouched. Both tests used to end in `let _ = err`, which only
+        // proved the call compiled — a version that swapped the variant or
+        // cleared the payload would have passed.
         let err = EngineError::InvalidRequest("test".into()).with_request_id(42);
-        // No variant carries request_id yet — this is a stable no-op hook.
-        // The test ensures the API exists and doesn't break.
-        let _ = err;
+        assert!(
+            matches!(&err, EngineError::InvalidRequest(msg) if msg == "test"),
+            "with_request_id must return the error unchanged, got {err:?}"
+        );
+        assert_eq!(err.to_string(), "invalid request: test");
     }
 
     #[test]
     fn test_with_seq_id_returns_self() {
         let err = EngineError::InvalidRequest("test".into()).with_seq_id(7);
-        let _ = err;
+        assert!(
+            matches!(&err, EngineError::InvalidRequest(msg) if msg == "test"),
+            "with_seq_id must return the error unchanged, got {err:?}"
+        );
+        assert_eq!(err.to_string(), "invalid request: test");
     }
 }
