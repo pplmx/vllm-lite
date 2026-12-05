@@ -183,40 +183,109 @@ mod tests {
         );
     }
 
-    #[test]
-    fn closed_config_does_not_emit_allow_origin() {
-        // Building the layer must succeed even with no origins
-        // — the closed state is a valid configuration, not an
-        // error condition.
-        let _ = with_cors(Router::new(), &CorsConfig::default());
+    /// Send one GET carrying an `Origin` header through `with_cors` and return
+    /// the `access-control-allow-origin` value, if the layer emitted one.
+    async fn allow_origin_for(config: &CorsConfig, origin: &str) -> Option<String> {
+        use axum::body::Body;
+        use tower::ServiceExt;
+
+        async fn ok_handler() -> &'static str {
+            "ok"
+        }
+
+        let app = with_cors(
+            Router::new().route("/", axum::routing::get(ok_handler)),
+            config,
+        );
+        let response = app
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/")
+                    .header(axum::http::header::ORIGIN, origin)
+                    .body(Body::empty())
+                    .expect("request builds"),
+            )
+            .await
+            .expect("router is infallible");
+        response
+            .headers()
+            .get(axum::http::header::ACCESS_CONTROL_ALLOW_ORIGIN)
+            .map(|v| v.to_str().expect("ASCII header value").to_string())
     }
 
-    #[test]
-    fn with_origins_builds_closed_then_opened_layer() {
-        // Origins specified: the layer must acquire allow_origin
-        // and the router must accept the layer without panic.
+    /// No configured origins means the layer stays CLOSED: it must not answer
+    /// with `access-control-allow-origin`, and in particular must not answer
+    /// `*`, which would let any site read authenticated responses.
+    ///
+    /// This previously only called `with_cors` and discarded the Router, so it
+    /// could not tell a closed layer from one that emits `*` — the exact
+    /// regression `with_cors`'s own comment warns about.
+    #[tokio::test]
+    async fn closed_config_does_not_emit_allow_origin() {
+        let got = allow_origin_for(&CorsConfig::default(), "https://example.com").await;
+        assert!(
+            got.is_none(),
+            "a closed CORS config must not emit access-control-allow-origin (got {got:?})"
+        );
+    }
+
+    /// A configured origin is echoed back for that origin, and NOT for others.
+    #[tokio::test]
+    async fn with_origins_echoes_only_the_configured_origin() {
         let cfg = CorsConfig {
             allow_origins: vec!["https://example.com".to_string()],
             allow_methods: vec!["GET".to_string(), "POST".to_string()],
             allow_headers: vec!["authorization".to_string()],
             allow_credentials: true,
         };
-        let _ = with_cors(Router::new(), &cfg);
+        assert_eq!(
+            allow_origin_for(&cfg, "https://example.com")
+                .await
+                .as_deref(),
+            Some("https://example.com"),
+            "the configured origin must be allowed"
+        );
+        assert!(
+            allow_origin_for(&cfg, "https://evil.example")
+                .await
+                .is_none(),
+            "an unconfigured origin must not receive access-control-allow-origin"
+        );
     }
 
-    #[test]
-    fn with_malformed_origins_drops_bad_values() {
-        // Malformed origin strings are dropped with a warning — the
-        // layer must still build with the remaining valid origins.
+    /// Malformed entries are dropped; the valid sibling still works.
+    #[tokio::test]
+    async fn with_malformed_origins_drops_bad_values() {
         let cfg = CorsConfig {
             allow_origins: vec![
                 "https://valid.example.com".to_string(),
-                "not a valid header value".to_string(),
+                // A newline is rejected by HeaderValue::from_str; a plain
+                // sentence with spaces is NOT (it parses fine), so the
+                // original fixture never exercised the drop path at all.
+                "bad\nvalue".to_string(),
             ],
             allow_methods: vec!["DELETE".to_string()],
             allow_headers: vec!["x-custom-header".to_string()],
             allow_credentials: false,
         };
-        let _ = with_cors(Router::new(), &cfg);
+        assert_eq!(
+            allow_origin_for(&cfg, "https://valid.example.com")
+                .await
+                .as_deref(),
+            Some("https://valid.example.com"),
+            "the valid origin must survive its malformed sibling"
+        );
+        // The malformed entry cannot be probed directly: a client cannot
+        // send that `Origin` either (the request builder rejects it, exactly
+        // as the config parser did). What IS observable is that the bad
+        // sibling did not widen the allow-list — an origin that was never
+        // configured is still refused.
+        assert!(
+            allow_origin_for(&cfg, "https://other.example.com")
+                .await
+                .is_none(),
+            "an unconfigured origin must not be allowed just because a \
+             malformed sibling was dropped"
+        );
     }
 }
