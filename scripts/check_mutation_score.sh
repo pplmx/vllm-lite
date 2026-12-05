@@ -26,12 +26,20 @@
 #   unviable.txt — the mutant did not compile. NOT counted: it says nothing
 #                  about test coverage.
 #
-# NOTE: this script used to read an `outcomes.json` that cargo-mutants does
-# not produce (27.x writes the four .txt files above plus `mutants.json`,
-# which carries no outcome field at all). It therefore exited 2 on every
-# real scan, and the nightly job's render step selected `.status ==
-# "SURVIVED"` from `mutants.json` — a field that does not exist — so the
-# survived-mutant summary was always empty.
+# NOTE on the artifact formats (cargo-mutants 27.x). It writes:
+#   caught.txt / missed.txt / timeout.txt / unviable.txt  — one line per
+#       mutant, which is what this script counts;
+#   mutants.json  — each mutant's diff/span/replacement, and NO outcome
+#       field, so `select(.status == "SURVIVED")` on it matches nothing;
+#   outcomes.json — a real file whose entries carry `scenario` (e.g.
+#       "Baseline" / {"Mutant": {...}}) and `summary` ("Success",
+#       "MissedMutant", ...). An earlier revision of this comment claimed
+#       cargo-mutants does not produce it at all; it does, and
+#       `jq '.outcomes[0].scenario'` is how you check the baseline passed.
+#
+# The .txt files remain the right input for the SCORE (one grep-able line per
+# mutant); `outcomes.json` is the right input for questions about a *single*
+# run, such as "did the unmutated baseline pass?".
 
 set -euo pipefail
 
