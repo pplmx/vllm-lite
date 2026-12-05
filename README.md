@@ -273,25 +273,31 @@ cargo run -p vllm-server -- --log-dir ./logs
 
 <div align="center">
 
-| 模型              | 架构                     |        状态         | 显存需求 |
-| ----------------- | ------------------------ | :-----------------: | -------: |
-| **Llama**         | GQA + RMSNorm            |         ✅          |   2-8 GB |
-| **Llama 4**       | MoE + Hybrid Attention   | 🟡 StubArchitecture | 16-64 GB |
-| **Mistral**       | Sliding Window + GQA     |         ✅          |   2-8 GB |
-| **Mistral Small** | Grouped Query + Sliding  | 🟡 StubArchitecture |   4-8 GB |
-| **Qwen3**         | GQA + MLA + RoPE         |         ✅          |   1-4 GB |
-| **Qwen3.5**       | Mamba SSM Hybrid         |         ✅          |   1-4 GB |
-| **Gemma3**        | GQA + GeLU               | 🟡 StubArchitecture |   2-4 GB |
-| **Gemma4**        | Hybrid Attention + GeGLU |         ✅          |   2-8 GB |
-| **Mixtral**       | Sparse MoE (8 experts)   |         ✅          |  8-16 GB |
-| **Phi-4**         | GQA + RoPE               | 🟡 StubArchitecture |   4-8 GB |
+| 模型              | 架构                     |        状态         |
+| ----------------- | ------------------------ | :-----------------: |
+| **Llama**         | GQA + RMSNorm            |         ✅          |
+| **Llama 4**       | MoE + Hybrid Attention   | 🟡 StubArchitecture |
+| **Mistral**       | Sliding Window + GQA     |         ✅          |
+| **Mistral Small** | Grouped Query + Sliding  | 🟡 StubArchitecture |
+| **Qwen3**         | GQA + MLA + RoPE         |         ✅          |
+| **Qwen3.5**       | Mamba SSM Hybrid         |         ✅          |
+| **Gemma3**        | GQA + GeLU               | 🟡 StubArchitecture |
+| **Gemma4**        | Hybrid Attention + GeGLU |         ✅          |
+| **Mixtral**       | Sparse MoE (8 experts)   |         ✅          |
+| **Phi-4**         | GQA + RoPE               | 🟡 StubArchitecture |
+
+> 原先的「显存需求」列已移除：它与同一页的实测声明不一致
+> （例如标 Qwen3 为 `1-4 GB`，而 Qwen3 支持到 32B，fp16 权重约 64 GB），
+> 仓库内也没有该列数字的出处。显存占用取决于模型规模、精度、
+> `VLLM_KV_BLOCKS` 与是否启用 KV 量化，无法用单一区间表示。
 
 </div>
 
 <details>
   <summary>📋 查看模型详情</summary>
 
-- ✅ **Qwen3**: 支持 0.5B 到 110B 参数模型
+- ✅ **Qwen3**: 0.6B / 4B / 8B / 32B（`Qwen3Config` 字段集覆盖这几档；
+  规模上限由显存决定，代码中没有尺寸上限。更大规格未做实测验证）
 - ✅ **Qwen3.5**: Mamba SSM Hybrid 架构
 - ✅ **Llama**: 支持 Llama 2/3 系列
 - ✅ **Llama 4 / Gemma3 / Mistral Small / Phi-4**: 通过 `StubArchitecture` 注册（检测权重，拒绝推理直至完整实现）
@@ -619,7 +625,12 @@ Note: Tokenizer (`tiktoken`, `tokenizers`) 始终启用。`vllm-dist` 非 defaul
 | 前缀缓存查找 | O(n) → O(k), 10-100x 提升 |
 | 队列操作     | O(n) → O(1), n 倍提升     |
 | P/D 分离     | GPU 利用率 +15-30%        |
-| 编译优化     | fat LTO, panic=abort      |
+| 编译优化     | fat LTO, codegen-units=1  |
+
+说明：release profile **不使用** `panic = "abort"`。模型前向中的 panic 由
+引擎的 `catch_unwind` 守卫捕获并转为单次 step 错误（请求重新入队，服务继续），
+而 `panic = "abort"` 会让这些守卫失效——一次 GPU kernel 故障将终止整个推理
+进程。见根 `Cargo.toml` 的 `[profile.release]` 注释。
 
 ---
 
