@@ -404,9 +404,27 @@ mutants MODULE:
         echo "Path not found: $TARGET (or ${TARGET}.rs)" >&2
         exit 1
     fi
-    # 60s, not 30s: `--timeout` bounds a mutant's whole build+test cycle, and
-    # under parallel jobs the build contention pushes that past 30s, yielding
-    # bogus TIMEOUTs that read as undetected mutants.
+    # `--test-tool nextest` matters for the SCORE, not just for speed. The
+    # default `cargo test` runner has no per-test timeout, so a mutation that
+    # turns a loop counter into `i *= 1` (an infinite loop) runs until
+    # cargo-mutants' own `--timeout` kills the whole cycle and the mutant is
+    # recorded as TIMEOUT — which the score counts as undetected. nextest's
+    # `slow-timeout` terminates the hung test and reports a failure, so those
+    # mutants become CAUGHT. A hang the suite detects is not the same as one
+    # it does not.
+    #
+    # `--timeout` must exceed nextest's own termination threshold, or the
+    # per-mutant budget expires first and the TIMEOUTs come straight back.
+    # `.config/nextest.toml` default profile is
+    # `slow-timeout = { period = "30s", terminate-after = 2, grace-period =
+    # "10s" }`, i.e. ~70s before nextest gives up on a hung test — so the old
+    # 60s budget produced SIX timeouts here, worse than the 2 it replaced.
+    # Measured on `scheduler/engine/state/batch.rs` (67 mutants):
+    #   60s + nextest  -> 6 timeouts
+    #   120s + nextest -> 0 timeouts, 55 caught
+    #   180s + nextest -> 0 timeouts, 55 caught
+    # 120s is the floor that works; raise `slow-timeout` only with this
+    # budget, or the two drift apart again.
     #
     # Do NOT put a comment inside the continuation list below: bash removes the
     # backslash-newline first, so the comment swallows the rest of the logical
@@ -416,7 +434,8 @@ mutants MODULE:
     cargo mutants \
         --package vllm-core \
         "$FILE_ARGS" \
-        --timeout 60 \
+        --test-tool nextest \
+        --timeout 120 \
         --jobs $(($(nproc) > 8 ? 8 : $(nproc))) \
         --output .mutants-out/ \
         --shuffle
@@ -449,7 +468,8 @@ mutants-featured MODULE FEATURE:
         --package vllm-core \
         "$FILE_ARGS" \
         --features {{FEATURE}} \
-        --timeout 60 \
+        --test-tool nextest \
+        --timeout 120 \
         --jobs $(($(nproc) > 8 ? 8 : $(nproc))) \
         --output .mutants-out/ \
         --shuffle
@@ -490,12 +510,12 @@ mutants-cfg-pair FILE FEATURE:
     # single cfg is FEATURE, and silently so — the scan would be labelled
     # "with --features X" while compiling everything.
     cargo mutants --package vllm-core --file="$TARGET" \
-        --features {{FEATURE}} --timeout 60 --jobs "$JOBS" \
+        --features {{FEATURE}} --test-tool nextest --timeout 120 --jobs "$JOBS" \
         --output .mutants-out/on/ --shuffle || true
     echo
     echo "== {{FILE}} with DEFAULT features (live = the not(...) copy)"
     cargo mutants --package vllm-core --file="$TARGET" \
-        --timeout 60 --jobs "$JOBS" --output .mutants-out/off/ --shuffle || true
+        --test-tool nextest --timeout 120 --jobs "$JOBS" --output .mutants-out/off/ --shuffle || true
     echo
     echo "== survivors per run (a line in ON is normally dead in OFF and vice versa)"
     for run in on off; do

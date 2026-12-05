@@ -137,6 +137,13 @@ jobs:
         if: steps.cargo-mutants-cache.outputs.cache-hit != 'true'
         run: cargo install cargo-mutants --version "^27" --locked
 
+      # `--test-tool nextest` needs the binary on PATH. It is not installed
+      # by default, so without this step every scan dies immediately with
+      # "no such command: nextest". The `ci` job installs its own copy; this
+      # job is a separate runner and needs its own.
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@nextest
+
       # Dropped `--baseline skip` (the workaround present in the
       # `just mutants` recipe) after verifying that `cargo mutants`
       # without it passes baseline for `crates/core/src/sampling.rs`
@@ -208,11 +215,27 @@ jobs:
           # which the score check counts as UNDETECTED. A 30s cap produced 12
           # bogus timeouts on `engine/spec_dispatch/verify.rs`; 60s cleared
           # every one of them (the two survivors left are genuine).
+          #
+          # `--test-tool nextest` + `--timeout 120`, not 60: some mutations
+          # turn a loop counter into an infinite loop (`i += 1` -> `i *= 1`),
+          # and `cargo test` has no per-test timeout, so the mutant burns the
+          # whole per-mutant budget and lands in TIMEOUT (counted UNDETECTED)
+          # even though the suite would fail the moment the test returned.
+          # nextest's `slow-timeout` kills the hung test first, turning those
+          # into CAUGHT. The budget must stay ABOVE nextest's termination
+          # threshold (`.config/nextest.toml` default profile: 30s x 2 +
+          # 10s grace ~= 70s), so 60s with nextest is worse than 60s without
+          # it. Measured on `scheduler/engine/state/batch.rs` (67 mutants):
+          #   60s + cargo test -> 2 timeouts
+          #   60s + nextest    -> 6 timeouts
+          #   120s + nextest   -> 0 timeouts, 55 caught
+          #   180s + nextest   -> 0 timeouts, 55 caught
           cargo mutants \
             --package vllm-core \
             --file "$FILE_ARG" \
             $FEATURE_ARGS \
-            --timeout 60 \
+            --test-tool nextest \
+            --timeout 120 \
             --jobs $(($(nproc) > 4 ? 4 : $(nproc))) \
             --output .mutants-out/ \
             --shuffle
