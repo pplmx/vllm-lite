@@ -1057,6 +1057,14 @@ async fn run_n_parallel_chat(
     // usage: completion_tokens = sum across N candidates (OpenAI
     // billing convention — the client pays for N independent
     // streams). total_tokens = prompt_tokens + sum-completion-tokens.
+    //
+    // `prompt_tokens` deliberately is NOT multiplied by N. OpenAI's
+    // chat-completions reference says only that with `n > 1` "you are
+    // billed for generated tokens across all choices", and defines
+    // `prompt_tokens` as "number of tokens in the prompt" — an input-side
+    // property of the request, not of a choice. The N prefills are one
+    // logical input; the N decodes are N logical outputs. Multiplying it
+    // here would overstate an operator's reported prompt cost.
     let total_completion_tokens: usize = candidates.iter().map(Vec::len).sum();
     let usage = Usage::new(prompt_tokens_len, total_completion_tokens);
     Ok(ChatResponse::new(

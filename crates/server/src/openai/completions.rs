@@ -627,6 +627,11 @@ async fn run_n_parallel_completions(
     // usage: completion_tokens = sum across N candidates (OpenAI
     // billing convention — the client pays for N independent
     // streams). total_tokens = prompt_tokens + sum-completion-tokens.
+    //
+    // Same rationale as the chat twin
+    // (`crates/server/src/openai/chat.rs`, `run_n_parallel_chat`):
+    // `prompt_tokens` is an input-side property of the request, so it is
+    // counted once, not once per choice.
     let total_completion_tokens: usize = candidates.iter().map(Vec::len).sum();
     let usage = Usage::new(prompt_tokens_len, total_completion_tokens);
     let response = CompletionResponse::new(

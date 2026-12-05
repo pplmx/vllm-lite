@@ -7591,11 +7591,25 @@ async fn test_completions_n_two_response_wire_shape() {
 
     // usage: prompt_tokens (≥0) + completion_tokens (≥2 = sum of
     // 2 candidates × 2 tokens each)
-    assert!(json["usage"]["prompt_tokens"].is_u64());
+    let prompt_tokens = json["usage"]["prompt_tokens"].as_u64().unwrap();
     let completion_tokens = json["usage"]["completion_tokens"].as_u64().unwrap();
-    assert!(
-        completion_tokens >= 2,
-        "completion_tokens must be sum across N candidates (got {completion_tokens}, expected ≥ 2)"
+    // The mock engine returns 2 tokens for each of the 2 candidates, so the
+    // sum is exactly 4. Asserting the value (not just ">= 2") is what
+    // distinguishes "sum across choices" from "the first choice only".
+    assert_eq!(
+        completion_tokens, 4,
+        "completion_tokens must be the sum across both candidates (2 + 2)"
+    );
+    // `prompt_tokens` is an input-side property and must NOT scale with `n`.
+    // OpenAI's reference bills `n > 1` for "generated tokens across all
+    // choices" only, and defines `prompt_tokens` as "number of tokens in the
+    // prompt". The empty tokenizer splits on whitespace, so the one-word
+    // prompt is exactly 1 token; multiplying by the 2 candidates would make
+    // this 2, which is what this pins against.
+    assert_eq!(
+        prompt_tokens, 1,
+        "prompt_tokens must be counted ONCE for the request, not once per \
+         choice — OpenAI bills n > 1 for generated tokens only"
     );
     let total_tokens = json["usage"]["total_tokens"].as_u64().unwrap();
     assert_eq!(
@@ -8475,11 +8489,25 @@ async fn test_chat_n_two_response_wire_shape() {
 
     // usage: prompt_tokens (≥0) + completion_tokens (≥2 = sum of
     // 2 candidates × 2 tokens each)
-    assert!(json["usage"]["prompt_tokens"].is_u64());
+    let prompt_tokens = json["usage"]["prompt_tokens"].as_u64().unwrap();
     let completion_tokens = json["usage"]["completion_tokens"].as_u64().unwrap();
-    assert!(
-        completion_tokens >= 2,
-        "completion_tokens must be sum across N candidates (got {completion_tokens}, expected ≥ 2)"
+    // The mock engine returns 2 tokens for each of the 2 candidates, so the
+    // sum is exactly 4. Asserting the value (not just ">= 2") is what
+    // distinguishes "sum across choices" from "the first choice only".
+    assert_eq!(
+        completion_tokens, 4,
+        "completion_tokens must be the sum across both candidates (2 + 2)"
+    );
+    // `prompt_tokens` is an input-side property and must NOT scale with `n`.
+    // OpenAI's reference bills `n > 1` for "generated tokens across all
+    // choices" only, and defines `prompt_tokens` as "number of tokens in the
+    // prompt". Here the chat template wraps the one-word message into 3
+    // prompt tokens; multiplying by the 2 candidates would make this 6,
+    // which is what this pins against.
+    assert_eq!(
+        prompt_tokens, 3,
+        "prompt_tokens must be counted ONCE for the request, not once per \
+         choice — OpenAI bills n > 1 for generated tokens only"
     );
     let total_tokens = json["usage"]["total_tokens"].as_u64().unwrap();
     assert_eq!(
