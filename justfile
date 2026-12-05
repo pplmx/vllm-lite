@@ -242,6 +242,38 @@ cov:
 clean:
     cargo clean
 
+#
+# `cargo clean` throws away every dependency rlib, so the next test run
+# recompiles the whole workspace. In practice the bulk of `target/` is NOT
+# dependencies: `[profile.dev] debug = true` gives every test executable
+# ~200 MB of debug info, and `cargo nextest` builds one per integration-test
+# target. Measured in this repo after a mutation-scan session: 806 test
+# executables held 147 GB of a 159 GB `deps/`, while all `.rlib`/`.rmeta`
+# together were under 10 GB.
+#
+# Deleting just the executables (extensionless + executable is exactly how
+# cargo names them; libraries are `.rlib`/`.rmeta`/`.so`/`.a`) frees that
+# space and costs only a RELINK of the test binaries — measured 21 s to
+# rebuild and run `-p vllm-core --all-features` (999 tests), versus a full
+# recompile after `cargo clean`.
+#
+# What this does NOT reclaim: incremental state, build-script output, and
+# render/doc output. `target/debug/incremental` also grows without bound
+# (23 GB was observed here) and is equally safe to delete — it is a pure
+# cache. Both are here because a filesystem full enough to break the linker
+# ("No space left on device" / "ld terminated with signal 7 [Bus error]")
+# is a confusing failure to diagnose from the error message alone.
+# Reclaim disk without paying a full rebuild: drop test binaries only.
+clean-test-bins:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    before=$(du -sm target/debug/deps 2>/dev/null | cut -f1 || echo 0)
+    find target/debug/deps -maxdepth 1 -type f -executable ! -name '*.*' -delete
+    rm -rf target/debug/incremental
+    after=$(du -sm target/debug/deps 2>/dev/null | cut -f1 || echo 0)
+    echo "reclaimed $((before - after)) MiB from target/debug/deps (plus target/debug/incremental)"
+    echo "test binaries will be RELINKED on the next test run (deps stay cached)"
+
 # Run all benchmarks (CPU; ~5-10 min)
 bench:
     cargo bench --workspace --all-features --no-fail-fast -- --output-format bencher
