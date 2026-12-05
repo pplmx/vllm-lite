@@ -73,8 +73,13 @@ jobs:
         #     a structural fact rather than a quality concern)
         #   - scheduler/policy: ~100% on viable observed (K-1.3
         #     verification) → 95% floor
-        #   - engine/cuda_graph.rs: no prior scan; 50% floor
-        #     until first nightly run establishes a real baseline
+        #   - engine/cuda_graph.rs: scanned with `features: all` (see the
+        #     cfg-pair note under "Run mutation scan"). Measured under
+        #     --all-features: 66.67% (4 caught / 2 missed / 0 timeout, 6
+        #     mutants). The 2 survivors are the `cfg(not(...))` stubs, which
+        #     that build compiles out -- dead, not gaps. Floor set to 60 so a
+        #     regression in the four live mutants trips it while leaving room
+        #     for that known pair.
         #
         # engine/spec_dispatch was added after a manual scan of the
         # module found a surviving mutant that mattered: flipping
@@ -92,7 +97,7 @@ jobs:
         module:
           - { path: sampling.rs,               baseline: '40' }
           - { path: scheduler/policy,          baseline: '95' }
-          - { path: engine/cuda_graph.rs,      baseline: '50' }
+          - { path: engine/cuda_graph.rs,      baseline: '60', features: all }
           - { path: engine/spec_dispatch,      baseline: '75' }
     steps:
       - uses: actions/checkout@v7
@@ -155,6 +160,34 @@ jobs:
             FILE_ARG="$TARGET"
           fi
           echo "scanning: $FILE_ARG"
+          # A `cfg` PAIR cannot be scored by one build. `engine/cuda_graph.rs`
+          # carries a `#[cfg(feature = "cuda-graph")]` copy AND a
+          # `#[cfg(not(feature = "cuda-graph"))]` copy of the same three
+          # methods. Each build compiles exactly one of them, so the other
+          # copy's mutants are dead code and ALWAYS report MISSED no matter how
+          # good the tests are. Measured on this file: a default-feature scan
+          # scores 2/6 = 33.33% (four survivors, all inside the `feature`
+          # copies, which that build compiles out) and fails the 50% floor
+          # unconditionally — i.e. the nightly job could never pass. Scanning
+          # the same file with `--all-features` compiles the `feature` copies
+          # instead and scores 4/6 = 66.67%, which clears the floor.
+          #
+          # So the flag has to follow the module, not the job: modules whose
+          # score is dominated by a cfg pair are scanned with `--all-features`,
+          # everything else keeps the plain default-feature scan (which is what
+          # the `just mutants` recipe and the other three matrix entries use).
+          FEATURE_ARGS=""
+          FEATURES_SPEC="${{ matrix.module.features || '' }}"
+          case "$FEATURES_SPEC" in
+            '')           FEATURE_ARGS="" ;;
+            all)          FEATURE_ARGS="--all-features" ;;
+            # Fail loudly rather than silently scanning default features:
+            # a typo here would otherwise reproduce exactly the
+            # "cfg pair scored in the wrong build" bug this branch exists
+            # to fix, and it would look like a mutation-score regression.
+            *)            echo "unknown features spec '$FEATURES_SPEC' (want '' or 'all')" >&2
+                          exit 2 ;;
+          esac
           # `--timeout` bounds ONE mutant's whole build+test cycle, not a
           # single test. Measured on this repo: the core suite alone runs in
           # ~8s, but under `--jobs 8` the build contention pushes a mutant's
@@ -165,6 +198,7 @@ jobs:
           cargo mutants \
             --package vllm-core \
             --file "$FILE_ARG" \
+            $FEATURE_ARGS \
             --timeout 60 \
             --jobs $(($(nproc) > 4 ? 4 : $(nproc))) \
             --output .mutants-out/ \
