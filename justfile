@@ -296,6 +296,14 @@ bench:
 bench-quick:
     cargo bench -p vllm-core --bench radix_cache -- --sample-size 10
 
+# Run one core-layer benchmark GROUP by name (e.g. `batch_building`).
+# Searches every target under `crates/core/benches/` via the harness filter,
+# which is what `docs/perf/v27-profile-batch.md` asks for when it says
+# `just bench-core-one batch_building`. Pass a second argument to restrict
+# to one bench target.
+# Run one core-layer benchmark group by name (e.g. `batch_building`).
+bench-core-one FILTER *EXTRA:
+    cargo bench -p vllm-core --no-fail-fast -- --sample-size 10 {{FILTER}} {{EXTRA}}
 # Run a single model-layer bench by name (H-2 to H-5)
 # On CPU-only environments these run a tiny smoke test + eprintln warning;
 # on GPU runners they exercise full standard qwen3-class dimensions.
