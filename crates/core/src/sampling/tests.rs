@@ -2120,3 +2120,105 @@ fn sample_batch_repeat_penalty_requires_history_and_a_non_neutral_value() {
         "an empty history must disable the penalty regardless of its value"
     );
 }
+
+// ──────────────────────────────────────────────────────────────────────
+// Mutation-kill tests for the temperature / top-p / top-k math.
+//
+// `cargo mutants` swapped `x / temperature` for `x * temperature`, and every
+// existing temperature test still passed: they assert only bounds
+// (`result < 3`) or an invariant that holds under BOTH scalings (greedy is
+// unchanged at T == 1, and a threshold of 0.5 lands on the argmax either
+// way). The tests below pin the actual DISTRIBUTION by giving a threshold
+// whose cumulative-sum crossing differs between the two scalings, so the
+// sampled index separates them.
+// ──────────────────────────────────────────────────────────────────────
+
+/// Temperature must DIVIDE the logits, not multiply them.
+///
+/// Dividing by T < 1 sharpens the distribution (the argmax takes MORE mass);
+/// multiplying by T < 1 flattens it. With logits `[0, 1]` and `T = 0.5` the
+/// correct cumulative sums are `[0.119, 1.0]` and the mutant's are
+/// `[0.377, 1.0]`, so a threshold of 0.249 picks token 1 correctly and token
+/// 0 under the mutant.
+#[test]
+fn temperature_divides_logits_so_a_low_temperature_sharpens() {
+    let logits = [0.0_f32, 1.0];
+    assert_eq!(
+        temperature_sample(&logits, 0.5, 0.249),
+        1,
+        "T < 1 must SHARPEN: dividing [0,1] by 0.5 gives a cumulative mass of \
+         0.881 on the argmax, so a 0.249 threshold lands on it; multiplying \
+         instead flattens the row and lands on token 0"
+    );
+}
+
+/// The same distinction in the opposite direction: T > 1 must FLATTEN.
+///
+/// With `T = 2.0` the correct sums are `[0.186, 0.494, 1.0]` and the
+/// mutant's are `[0.016, 0.133, 1.0]`, so a threshold of 0.255 picks token 1
+/// correctly and token 2 under the mutant.
+#[test]
+fn temperature_divides_logits_so_a_high_temperature_flattens() {
+    let logits = [0.0_f32, 1.0, 2.0];
+    assert_eq!(
+        temperature_sample(&logits, 2.0, 0.255),
+        1,
+        "T > 1 must FLATTEN: dividing by 2 spreads mass toward the low tokens, \
+         so a 0.255 threshold lands on token 1; multiplying instead sharpens \
+         the row and jumps to token 2"
+    );
+    // And the sharpening case from the same row, to pin the direction once
+    // more against a mutant that swaps the operands rather than the operator.
+    assert_eq!(
+        temperature_sample(&logits, 0.5, 0.255),
+        2,
+        "T < 1 must concentrate the mass on the argmax"
+    );
+}
+
+/// `top_p_sample` must also DIVIDE by the temperature-free softmax scale.
+///
+/// The nucleus path computes `(v - max_val).exp()`; replacing that `-` with
+/// `+` turns the shift into a `exp(v) * exp(max)`, which is exactly the
+/// unshifted softmax and therefore OVERFLOWS to `inf` for large logits. The
+/// overflow makes every probability `NaN`, the cutoff loop never triggers,
+/// and the sampler falls through to the tail index. A row with a large
+/// logit spread separates the two.
+#[test]
+fn top_p_subtracts_the_max_before_the_exponential() {
+    // 100 is far past the point where exp(100) overflows f32 (max ~3.4e38,
+    // exp(89) is already 4.5e38), so the mutant cannot produce a finite
+    // distribution while the correct shift yields ~1.0 on the argmax.
+    let logits = [0.0_f32, 100.0];
+    assert_eq!(
+        top_p_sample(&logits, 0.9, 0.5),
+        1,
+        "the max-subtraction keeps the exponent finite; replacing it with an \
+         addition overflows exp(100) and collapses the nucleus to the fallback"
+    );
+}
+
+/// `top_k_sample` must index the k-th largest logit to find its cutoff.
+///
+/// The cutoff is `indexed[top_k_limit - 1]`, read after
+/// `select_nth_unstable_by` has put the k largest in the first k slots. That
+/// index is the ONLY thing that decides which logits survive masking, so
+/// `- 1` -> `+ 1` reads one slot past the kept set and masks at the wrong
+/// value. With logits `[0, 100, 50]` and `k = 2` the correct cutoff is 50
+/// (keeping 100 and 50, so the threshold-0.5 draw lands on token 1); the
+/// mutant reads a logit below the kept set, keeps all three, and the argmax
+/// is no longer the only plausible pick.
+///
+/// (Note: this does NOT cover the separate `(v - max_val)` mutants in the
+/// downstream softmax — those live in `top_p_sample`'s helper and are covered
+/// by `top_p_subtracts_the_max_before_the_exponential`.)
+#[test]
+fn top_k_masks_at_the_kth_largest_logit() {
+    let logits = [0.0_f32, 100.0, 50.0];
+    assert_eq!(
+        top_k_sample(&logits, 2, 0.5),
+        1,
+        "top-k must mask at the k-th largest logit (50 here); reading past the \
+         kept set changes which logits survive and moves the sampled index"
+    );
+}

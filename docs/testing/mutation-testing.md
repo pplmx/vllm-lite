@@ -290,6 +290,45 @@ mutation_score = caught / (caught + missed) * 100
 
 ## See also
 
+### Unstable verdicts: proptest + an RNG-backed sampler
+
+Re-scanning `sampling.rs` three times with identical flags produced **13 mutants
+that flip verdict** between runs:
+
+| Mutation                        | Run 1 / Run 2 / Run 3    |
+| ------------------------------- | ------------------------ |
+| `sample_one_with_params:505:31` | caught / missed / missed |
+| `sample_one_with_params:517:69` | missed / caught / missed |
+| `sample_one_with_params:526:21` | caught / missed / missed |
+| `apply_repeat_penalty:672:17`   | caught / missed / missed |
+| `apply_presence_penalty:718:22` | caught / missed / missed |
+| `apply_logit_bias:771:20`       | caught / missed / missed |
+| (7 more, same shape)            | —                        |
+
+These are not test-quality changes and not flakiness in the usual sense. The
+module's own tests draw from `random_f32()` (`sample_batch`,
+`sample_one_with_params` when `seed` is `None`), and `prop_tests.rs` feeds
+**randomly generated** logits into them via `proptest`. Whether a given
+arithmetic mutant is detected therefore depends on the random draw, so the
+verdict is a coin flip weighted by how often the sampled token happens to land
+in the discriminating region.
+
+Consequences for reading the score:
+
+- A single MISSED on an RNG-backed path is weak evidence of a gap. Re-run the
+  scan (or `scripts/verify_missed_mutants.py`) before writing a test for it.
+- A single CAUGHT there is equally weak — do not treat it as proof of coverage.
+- Tests that must PIN arithmetic deterministically have to pass an explicit
+  `random_threshold` (the free functions `temperature_sample` / `top_p_sample` /
+  `top_k_sample` take one) or set `seed`. The tests added for the
+  temperature-scaling and top-k-cutoff mutants do exactly that, which is why
+  `sampling.rs:222`, `:234`, `:281`, `:322` and `:326` are caught in EVERY run
+  while the guards reached only through `sample_one_with_params` keep flipping.
+
+The general rule: **a mutation verdict is only meaningful when the killing test
+is deterministic.** A randomized suite cannot certify arithmetic, only
+invariants.
+
 - Design doc: `docs/superpowers/specs/2026-06-28-v30-test-docs-design.md` §Phase K
 - Plan: `docs/superpowers/plans/2026-06-28-v30-phase-k-mutation-testing.md`
 - Tool: <https://github.com/sourcefrog/cargo-mutants>
