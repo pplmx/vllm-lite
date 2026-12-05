@@ -200,9 +200,10 @@ its `Total` differs from the older 591.
 | `tracing_init.rs`    |       7 |      4 |  4 -> 0 |       0 |        3 |
 | `traits/**`          |      77 |     59 | 40 -> 0 |       0 |       18 |
 
-\* the `scheduler/**` row's three survivors are unfixed gaps, not equivalences:
-`update.rs:324` (boundary), `update.rs:192` and `engine/memory.rs:173`
-(arithmetic). Its four timeouts are mutations that make a loop non-terminating
+\* the `scheduler/**` row has since been re-scanned: `scheduler/engine/**`
+alone is 234 caught / 0 missed / 2 timeout on 253 mutants (see
+[`mutation-scheduler-baseline.md`](./mutation-scheduler-baseline.md)). Its four
+timeouts are mutations that make a loop non-terminating
 (`seq_id_is_taken -> true`, `allocate -> Some(vec![])`, a counter that starts
 at 0 multiplied by itself) — deadlocks the suite does detect, but expresses as
 a hang rather than a failure. `cargo-mutants` marks the whole run TIMEOUT when

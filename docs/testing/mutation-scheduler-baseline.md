@@ -173,13 +173,33 @@ comparable: `multi-node` compiles a large block of distributed-KV wiring that
 the default build removes entirely, and the last scan also includes modules
 whose test scope changed. Compare `Missed` + `Timeout`, not `Total`.
 
-### The three survivors
+### Rescan after the fix
 
-| Site                                                  | Verdict                     |
-| ----------------------------------------------------- | --------------------------- |
-| `update.rs:324` `requeue_partial_prefills` `<`→`<=`   | boundary; not yet covered   |
-| `update.rs:192` `push_token_and_allocate` `+`→`*`     | arithmetic; not yet covered |
-| `engine/memory.rs:173` `execute_preemption` `+=`→`*=` | arithmetic; not yet covered |
+`cargo mutants --file 'crates/core/src/scheduler/engine/**/*.rs' --features
+multi-node --test-tool nextest --timeout 120`, 253 mutants:
+
+| Status   | Count |
+| -------- | ----: |
+| Caught   |   234 |
+| Missed   |     0 |
+| Timeout  |     2 |
+| Unviable |    17 |
+
+`Missed` is 0. The two timeouts are the `seq_id_is_taken -> true` and
+`requeue_partial_prefills +=` → `*=` hangs described in the next section — they
+belong to the "loops that never terminate" group, not to this one.
+
+### The three survivors (closed)
+
+All three were closed by tests, and two of them had tests that CLAIMED to
+cover them while passing against the mutant — the more dangerous shape, since
+a red test would have told us something was wrong.
+
+| Site                                                  | Why the existing test could not see it                                                                                                                                                                                                                                                                                       |
+| ----------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `update.rs:324` `requeue_partial_prefills` `<`→`<=`   | Only the `<` arm was ever exercised. Reaching the boundary through `update` is impossible: the sequence is advanced into `Decoding` before the predicate runs, so the test called `update` with an empty batch to reach the tail on untouched state.                                                                         |
+| `update.rs:192` `push_token_and_allocate` `+`→`*`     | The multi-node chain fixture holds only `start + 1` tokens, so `min(tokens.len())` clamps `start + BLOCK_SIZE` and `start * BLOCK_SIZE` to the same value. Needs a sequence with a full extra block of tokens around the boundary.                                                                                           |
+| `engine/memory.rs:173` `execute_preemption` `+=`→`*=` | Named in the test's own doc-comment and never detected. The fixture left phase 2 with ONE candidate (loop ended by exhaustion, total never consulted), and even with more candidates `4 *= 2 == 8` clears the same bar as `4 + 2 == 6`. Divergence requires the total to still be ZERO, i.e. phase 1 freeing nothing at all. |
 
 ### The four timeouts are hangs, not escapes
 
