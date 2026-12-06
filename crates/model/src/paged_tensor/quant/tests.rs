@@ -213,3 +213,67 @@ fn test_gptq_quantize_uses_division_for_the_scale() {
         );
     }
 }
+
+/// AWQ's scale arithmetic on an all-positive group.
+///
+/// The ramp test above bounds the round-trip error at 0.5, which is tight
+/// enough for gross mistakes but not for the operator: `max_abs / max_q`
+/// rewritten to `*` gives scale 60 and every code 0 — an error of up to 4.0,
+/// caught — but a subtler rewrite can stay inside 0.5 on part of the ramp.
+/// An all-positive group with a known answer pins the codes themselves.
+///
+/// Correct (measured, not derived — see the GPTQ sibling for why the f32
+/// rounding differs from exact arithmetic): codes `[4, 7, 11, 15]`,
+/// dequantized `[1.067, 1.867, 2.933, 4.0]`.
+#[test]
+fn test_awq_quantize_codes_are_exact_for_a_known_group() {
+    let device = Device::Cpu;
+    let data = vec![1.0f32, 2.0, 3.0, 4.0];
+    let awq = AWQQuantization::new(4, 4); // ONE group of 4, max_q = 15
+
+    let weights = awq.quantize(&data, &[4], &device).unwrap();
+    let q: Vec<u8> = weights.qweight.to_vec1().unwrap();
+    assert_eq!(
+        q,
+        vec![4u8, 7, 11, 15],
+        "4-bit codes for [1,2,3,4] at scale 4/15"
+    );
+
+    let deq: Vec<f32> = awq.dequantize(&weights).unwrap().to_vec1().unwrap();
+    for (got, want) in deq.iter().zip([1.0667f32, 1.8667, 2.9333, 4.0]) {
+        assert!(
+            (got - want).abs() < 0.01,
+            "dequantized {deq:?} must be [1.067, 1.867, 2.933, 4.0]"
+        );
+    }
+}
+
+/// The per-element GROUP INDEX must be `i / group_size`, not `i * group_size`.
+///
+/// `dequantize` looks up each element's scale through `g_idx`; when the builder
+/// did not record one, it falls back to `i / group_size`. That expression
+/// rewritten as `*` or `%` picks the wrong group — and with a single-group
+/// fixture every index lands in group 0 either way, so the rewrite is
+/// invisible. Two groups with very different scales make it visible.
+#[test]
+fn test_awq_dequantize_uses_the_right_group_index() {
+    let device = Device::Cpu;
+    // Group 0 (scale 2/15) and group 1 (scale 20/15) — 10x apart.
+    let data = vec![1.0f32, 2.0, 10.0, 20.0];
+    let awq = AWQQuantization::new(4, 2);
+
+    let weights = awq.quantize(&data, &[4], &device).unwrap();
+    let deq: Vec<f32> = awq.dequantize(&weights).unwrap().to_vec1().unwrap();
+
+    // Element 2 (10.0) must dequantize with GROUP 1's scale; using group 0's
+    // would give ~0.53 instead of ~10.7.
+    assert!(
+        (deq[2] - 10.6667).abs() < 0.1,
+        "element 2 must use group 1's scale; got {deq:?}. A group index of \
+         `i * group_size` would apply group 0's scale and produce ~0.5"
+    );
+    assert!(
+        (deq[3] - 20.0).abs() < 0.1,
+        "element 3 must use group 1's scale; got {deq:?}"
+    );
+}

@@ -271,6 +271,16 @@ exclude_re = [
   # perturbations error out at the k guard, never here.
   'buffer\.rs:160:27: replace \|\| with &&',
 
+  # `AWQQuantization::dequantize`'s per-element group-index fallback. It is
+  # DEAD CODE: `g_idx_data` is already materialised above it by
+  # `weights.g_idx.as_ref().map_or_else(|| (0..n).map(|i| i / group_size) ..)`,
+  # which produces exactly `q_data.len()` entries — so `g_idx_data.get(i)`
+  # always succeeds and `unwrap_or(i / group_size)` never runs. `cargo mutants`
+  # generates no mutant for the generating expression, so this line is the only
+  # one it reports, and rewriting it changes nothing observable.
+  'quant\.rs:221:37: replace / with \*',
+  'quant\.rs:221:37: replace / with %',
+
   # `apply_logit_bias`'s guard, `bias.is_empty() || logits.is_empty()`,
   # relaxed to `&&`. Skipping the early return when only ONE side is empty
   # still does nothing: with an empty `logits` every `idx < logits.len()` is
