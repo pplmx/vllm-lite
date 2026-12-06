@@ -600,3 +600,70 @@ fn test_mla_rope_affects_different_positions() {
         "RoPE should produce different outputs for different positions"
     );
 }
+
+/// The compressed-KV attention's softmax temperature.
+///
+/// `attention_with_compressed_kv` had NO test — the 17 in this file cover
+/// projection shapes and round-trips, none of which reach it. Its scale is
+/// `1.0 / sqrt(v_head_dim)`; rewritten to `*` the temperature becomes 32x
+/// softer at the default 128, and to `%` it becomes 1.0. The output shape is
+/// unchanged either way.
+#[test]
+fn test_attention_with_compressed_kv_scales_by_inverse_sqrt_v_head_dim() {
+    use candle_core::{DType, Tensor};
+
+    let device = candle_core::Device::Cpu;
+    let (batch, heads, seq, dim) = (1usize, 1usize, 2usize, 4usize);
+
+    // `new(hidden, num_heads, num_kv_heads, q_lora_rank, kv_lora_rank,
+    //      qk_nope_dim, qk_rope_dim, v_head_dim, vb, config)`
+    // qk_nope_dim and v_head_dim are both `dim`, so q·kᵀ is square.
+    let attn = MlaAttention::new(
+        16,  // hidden_size: num_kv_heads(1) * v_head_dim(4) * 4 fits any multiple of 4
+        1,   // num_heads
+        1,   // num_kv_heads
+        8,   // q_lora_rank
+        8,   // kv_lora_rank
+        dim, // qk_nope_dim
+        2,   // qk_rope_dim
+        dim, // v_head_dim
+        None,
+        AttentionConfig::default(),
+    )
+    .unwrap();
+
+    // q = k = [1, 0, 0, 0] at position 0 and [0.5, 0, 0, 0] at position 1:
+    // raw scores [[1.0, 0.5], [0.5, 0.25]], so row 0's weight on position 0 is
+    // softmax at scale 1/sqrt(4) = 0.5 -> exp(0.5)/(exp(0.5)+exp(0.25)) = 0.5622.
+    let base = vec![1.0f32, 0., 0., 0., 0.5, 0., 0., 0.];
+    let q = Tensor::from_vec(
+        (0..batch * heads)
+            .flat_map(|_| base.clone())
+            .collect::<Vec<f32>>(),
+        (batch, heads, seq, dim),
+        &device,
+    )
+    .unwrap_or_else(|_| Tensor::zeros((batch, heads, seq, dim), DType::F32, &device).unwrap());
+    let k = q.clone();
+    // v's only non-zero column is 1.0 at position 0, so the first output
+    // coordinate is exactly the attention weight on position 0.
+    let v = Tensor::from_vec(
+        vec![1.0f32, 0., 0., 0., 0., 0., 0., 0.],
+        (batch, heads, seq, dim),
+        &device,
+    )
+    .unwrap();
+
+    let out = attn.attention_with_compressed_kv(&q, &k, &v).unwrap();
+    let got: Vec<f32> = out.flatten_all().unwrap().to_vec1().unwrap();
+
+    // exp(0.5) / (exp(0.5) + exp(0.25)) = 0.56218
+    let want = 0.562_176_9f32;
+    assert!(
+        (got[0] - want).abs() < 1e-4,
+        "row 0 must weight position 0 by {want} at scale 1/sqrt(4); got {}. \
+         A `*` makes the scale 2.0 (-> ~0.73) and `%` makes it 1.0 (-> ~0.57, \
+         but from raw scores 1.0 and 0.5 rather than the scaled ones)",
+        got[0]
+    );
+}
