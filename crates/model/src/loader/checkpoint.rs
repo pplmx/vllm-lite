@@ -113,4 +113,65 @@ mod tests {
         let result = load_checkpoint(&file, &Device::Cpu);
         assert!(result.is_err());
     }
+
+    /// Vision-tower weights must be filtered OUT of a text checkpoint.
+    ///
+    /// `load_safetensors` drops tensors whose names contain `visual.`, `vision_`
+    /// or `img_`. All five mutants of that predicate survived — negating it,
+    /// relaxing `&&` to `||`, and deleting each `!` — because the only test in this
+    /// file checks that an unsupported extension errors out. Nothing ever loaded a
+    /// checkpoint containing a vision tensor.
+    ///
+    /// The filter is not cosmetic: a text model that keeps `visual.*` weights
+    /// either fails to build (unknown parameter names) or, worse, silently
+    /// consumes them.
+    #[test]
+    fn test_load_checkpoint_drops_vision_tower_weights() -> Result<()> {
+        use safetensors::Dtype;
+        use safetensors::tensor::{TensorView, serialize_to_file};
+
+        let temp_dir = TempDir::new().unwrap();
+        let path = temp_dir.path().join("model.safetensors");
+
+        // Four tensors: one language, three that must be filtered — one per
+        // pattern in the predicate, so deleting any single `!` or relaxing `&&`
+        // to `||` shows up.
+        let payload = vec![1.0f32, 2.0];
+        let make = || TensorView::new(Dtype::F32, vec![2], bytemuck::cast_slice(&payload)).unwrap();
+        let tensors = vec![
+            ("model.layers.0.mlp.weight".to_string(), make()),
+            ("visual.blocks.0.attn.weight".to_string(), make()),
+            ("vision_tower.patch_embed.weight".to_string(), make()),
+            ("img_projection.weight".to_string(), make()),
+        ];
+        serialize_to_file(tensors, None, &path).unwrap();
+
+        let weights = load_checkpoint(&path, &Device::Cpu)?;
+
+        assert!(
+            weights.contains_key("model.layers.0.mlp.weight"),
+            "the language weight must survive; got {:?}",
+            weights.keys().collect::<Vec<_>>()
+        );
+        for dropped in [
+            "visual.blocks.0.attn.weight",
+            "vision_tower.patch_embed.weight",
+            "img_projection.weight",
+        ] {
+            assert!(
+                !weights.contains_key(dropped),
+                "`{dropped}` must be filtered out; kept {:?}. Deleting a `!` or \
+             relaxing `&&` to `||` lets vision weights through",
+                weights.keys().collect::<Vec<_>>()
+            );
+        }
+
+        // Sanity: the surviving tensor keeps its values.
+        let got: Vec<f32> = weights["model.layers.0.mlp.weight"]
+            .flatten_all()?
+            .to_vec1()?;
+        assert_eq!(got, payload);
+
+        Ok(())
+    }
 }

@@ -207,3 +207,50 @@ fn test_stub_architecture_passes_capability_gate_with_allow_stub() {
         Ok(_) => panic!("expected weight load to fail without checkpoint files"),
     }
 }
+
+/// Every name in the architecture map must resolve to its own variant.
+///
+/// The only test that reads `architecture()` writes `{"model_type": "llama"}`,
+/// which falls through to the `_ => Llama` arm — so deleting the `qwen3`,
+/// `qwen3.5`, `gemma4` or `mixtral` arms all survived. A model would then be
+/// silently built as Llama, which fails deep in weight loading rather than at
+/// detection.
+#[test]
+fn test_architecture_maps_every_registered_name() {
+    // `detect` reads `model_type` (and the architecture registry keys off it),
+    // so each fixture is the minimal config that selects that arch.
+    for (model_type, expected) in [
+        ("mistral", ConfigArchitecture::Mistral),
+        ("qwen3", ConfigArchitecture::Qwen3),
+        ("qwen2", ConfigArchitecture::Qwen3),
+        ("qwen3.5", ConfigArchitecture::Qwen35),
+        ("gemma4", ConfigArchitecture::Gemma4),
+        ("mixtral", ConfigArchitecture::Mixtral),
+        ("llama", ConfigArchitecture::Llama),
+    ] {
+        let temp_dir = TempDir::new().unwrap();
+        let config_path = temp_dir.path().join("config.json");
+        std::fs::write(
+            &config_path,
+            format!(r#"{{"model_type": "{model_type}", "hidden_size": 64}}"#),
+        )
+        .unwrap();
+
+        let loader = ModelLoader::builder(Device::Cpu)
+            .with_model_dir(temp_dir.path().to_str().unwrap().to_string())
+            .build()
+            .unwrap();
+
+        // `architecture()` must be right on a COLD registry. It used to call
+        // `detect` without first running `register_all_archs` (which
+        // `capabilities()` does), so the very first call returned `Llama` for
+        // every model and only later calls — after something else populated
+        // the map — were correct.
+        let after = loader.architecture();
+        assert_eq!(
+            after, expected,
+            "model_type `{model_type}` must map to {expected:?}; falling back \
+             to Llama means the arm was deleted"
+        );
+    }
+}

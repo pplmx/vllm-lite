@@ -186,6 +186,12 @@ impl ModelLoader {
 
     /// Map detected registry architecture name to [`ConfigArchitecture`].
     pub fn architecture(&self) -> ConfigArchitecture {
+        // Populate the registry first. `capabilities()` does this and
+        // `architecture()` did not, so a COLD call returned `Llama` for every
+        // model — the detection ran against an empty map and fell through to
+        // the default. Measured: `{"model_type": "mistral"}` gave `Llama`
+        // before any `capabilities()` call and `Mistral` after one.
+        register_all_archs(&ARCHITECTURE_REGISTRY);
         ARCHITECTURE_REGISTRY
             .detect(&self.inner.config_json)
             .map_or(ConfigArchitecture::Llama, |name| match name.as_str() {
