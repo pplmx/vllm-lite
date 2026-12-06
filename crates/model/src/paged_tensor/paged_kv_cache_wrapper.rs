@@ -311,13 +311,35 @@ mod tests {
         let wrapper = PagedKvCacheWrapper::new(Arc::new(cache));
         let bytes = wrapper.fetch_block(0).await.expect("fetch");
         let as_f32: &[f32] = bytemuck::cast_slice(&bytes);
-        // After dequantization the magnitude should be at least 50.0 (the
-        // quantization step is around 200/127 ≈ 1.57 per unit; we wrote
-        // ±100 so dequantized ≈ ±100 / scale * original_scale).
-        // We assert "the bytes are non-zero" + "no NaN/Inf" — exact
-        // values depend on the quantization round-trip.
-        assert!(as_f32.iter().any(|&x| x != 0.0));
-        assert!(as_f32.iter().all(|&x| x.is_finite()));
+        // The dequantized values must come back at their ORIGINAL magnitude.
+        //
+        // `write_kv` scales by `max|k| / 127` (here 100/127 ≈ 0.7874) and
+        // rounds to ±127; `read_block_bytes` multiplies by that scale again,
+        // so ±100 round-trips to ±100. Asserting only "non-zero and finite" —
+        // which this test used to do — accepts `*= scale` being rewritten as
+        // `+= scale` (127.79) or `/= scale` (161.29) just as happily.
+        assert!(as_f32.iter().all(|&x| x.is_finite()), "no NaN/Inf allowed");
+
+        // The buffer is `[k..., v...]` for every layer; only the k slots carry
+        // the ±100 payload, the v slots are the zeros written above. Checking
+        // EVERY element against 100.0 would fail on those zeros (measured), so
+        // the assertion is scoped to the non-zero elements — and there must be
+        // some, which is what makes it a dequantization check rather than a
+        // tautology.
+        let nonzero: Vec<f32> = as_f32.iter().copied().filter(|x| *x != 0.0).collect();
+        assert!(
+            !nonzero.is_empty(),
+            "the k payload must survive the round-trip; a buffer of all zeros \
+             means dequantization dropped it"
+        );
+        for &x in &nonzero {
+            assert!(
+                (x.abs() - 100.0).abs() < 1.0,
+                "dequantized magnitude must be ~100 (the value written), got \
+                 {x}; a `+=` or `/=` in the dequantize step lands at 127.8 / \
+                 161.3 instead"
+            );
+        }
     }
 
     // ──────────────────────────────────────────────────────────────────────
