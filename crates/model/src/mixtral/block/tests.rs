@@ -170,6 +170,19 @@ fn test_mixtral_block_prefill_then_decode() {
         .forward_decode(&decode_x, &mut kv_cache, 0, &[0], 4, &[4])
         .unwrap();
     assert_eq!(decode_out.dims(), &[1, 64]);
+
+    // The decode path's residual must ADD too. Zero weights mean the attention
+    // and MoE branches contribute nothing, so an all-ones input comes back all
+    // ones — the same argument as `forward_preserves_the_residual_stream`,
+    // applied to this entry point's own `x + residual`.
+    let dv: Vec<f32> = decode_out.flatten_all().unwrap().to_vec1().unwrap();
+    for (i, got) in dv.iter().enumerate() {
+        assert!(
+            (got - 1.0).abs() < 1e-6,
+            "decode element {i} must be 1.0; `*` gives 0.0 and `-` gives \
+             -1.0. got {got}"
+        );
+    }
 }
 
 #[test]
@@ -212,4 +225,35 @@ fn test_mixtral_block_prefill_continue_matches_full_prefill() {
         .to_vec0::<f32>()
         .unwrap();
     assert!(diff < 1e-4, "chunked continuation diverged: diff={diff}");
+}
+
+/// The residual connections must ADD, not multiply or subtract.
+///
+/// `MixtralBlock::new` builds every weight from `VarBuilder::zeros`, so the
+/// attention and MoE branches both produce 0 and the residual is the ONLY
+/// thing carrying the input through. That makes `x + residual` observable
+/// exactly: an all-ones input must come out all ones.
+///
+/// `*` would give 0 and `-` would give -1. Both rewrites survived because
+/// no test called `forward` at all, and the nearest existing test
+/// (`forward_prefill_then_decode`) only asserts output dims.
+#[test]
+fn forward_preserves_the_residual_stream() {
+    let config = tiny_config();
+    let device = candle_core::Device::Cpu;
+    let block = MixtralBlock::new(&config, 0, &Device::Cpu).unwrap();
+
+    let x = Tensor::ones((1, 4, 64), DType::F32, &device).unwrap();
+    let out = block.forward(&x, &[0usize, 1, 2, 3]).unwrap();
+    let v: Vec<f32> = out.flatten_all().unwrap().to_vec1().unwrap();
+
+    assert_eq!(v.len(), 4 * 64, "shape must be preserved");
+    for (i, got) in v.iter().enumerate() {
+        assert!(
+            (got - 1.0).abs() < 1e-6,
+            "element {i} must be 1.0: with zero weights only the residual \
+                 carries the input, so `x + residual` reproduces it. `*` gives \
+                 0.0 and `-` gives -1.0; got {got}"
+        );
+    }
 }
