@@ -520,6 +520,16 @@ async fn run_n_parallel_completions(
     max_tokens: usize,
     correlation_id: CorrelationId,
 ) -> Result<axum::response::Response, (axum::http::StatusCode, Json<ErrorResponse>)> {
+    // `n` is `Option<i64>`; a negative value would wrap to a huge `usize`
+    // here. Callers reach this only through the public `completions` handler,
+    // which runs `validate_completion_request_fields` (`n >= 1`,
+    // `n <= MAX_N`) before dispatching — so the cast is safe, but the
+    // guarantee lives one frame up.
+    // `n` is `Option<i64>`; a negative value would wrap to a huge `usize`
+    // here. Callers reach this only through the public `completions` handler,
+    // which runs `validate_completion_request_fields` (`n >= 1`,
+    // `n <= MAX_N`) before dispatching — so the cast is safe, but the
+    // guarantee lives one frame up.
     let n = req.n.unwrap_or(1) as usize;
 
     // Spawn N candidates. Each task is independent and runs in
