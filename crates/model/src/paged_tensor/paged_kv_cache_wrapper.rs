@@ -305,7 +305,16 @@ mod tests {
             &Device::Cpu,
         )
         .expect("k");
-        let v = Tensor::zeros((1, 2, 4), candle_core::DType::F32, &Device::Cpu).expect("v");
+        // v is NON-ZERO and smaller in magnitude than k, so `max_val` stays
+        // 100 (the scale is set by k) while the v slots are distinguishable
+        // from zero. With an all-zero v, `*=` and `/=` both leave 0 alone and
+        // the v-side rewrite survives (measured).
+        let v = Tensor::from_slice(
+            &[25.0f32, -25.0, 25.0, -25.0, 25.0, -25.0, 25.0, -25.0],
+            (1, 2, 4),
+            &Device::Cpu,
+        )
+        .expect("v");
         cache.write_kv(0, 0, 0, &k, &v).expect("write");
 
         let wrapper = PagedKvCacheWrapper::new(Arc::new(cache));
@@ -332,14 +341,28 @@ mod tests {
             "the k payload must survive the round-trip; a buffer of all zeros \
              means dequantization dropped it"
         );
+        // Two magnitudes are legitimate: k was written as ±100 and v as ±25,
+        // and the buffer interleaves them per layer. Anything else means the
+        // dequantize step used the wrong operator.
         for &x in &nonzero {
+            let m = x.abs();
             assert!(
-                (x.abs() - 100.0).abs() < 1.0,
-                "dequantized magnitude must be ~100 (the value written), got \
-                 {x}; a `+=` or `/=` in the dequantize step lands at 127.8 / \
-                 161.3 instead"
+                (m - 100.0).abs() < 1.0 || (m - 25.0).abs() < 1.0,
+                "dequantized magnitude must be ~100 (k) or ~25 (v), got {x}; \
+                 a `+=` or `/=` in the dequantize step lands at 127.8 / 161.3 \
+                 (k) and 25.8 / 31.7 (v) instead"
             );
         }
+        // Both magnitudes must actually appear, or the check above is only
+        // looking at one of the two tensors.
+        assert!(
+            nonzero.iter().any(|x| (x.abs() - 100.0).abs() < 1.0),
+            "the k payload (±100) must be present"
+        );
+        assert!(
+            nonzero.iter().any(|x| (x.abs() - 25.0).abs() < 1.0),
+            "the v payload (±25) must be present"
+        );
     }
 
     // ──────────────────────────────────────────────────────────────────────
@@ -468,11 +491,23 @@ mod tests {
         match result {
             Err(WriteError::InvalidBytes {
                 block_id,
-                expected: _,
+                expected,
                 actual,
             }) => {
                 assert_eq!(block_id, 0);
                 assert_eq!(actual, 100);
+                // `expected` is the field an operator reads to size their
+                // buffer. It was matched as `_` here, so all five rewrites of
+                // the `num_layers * 2 * blocks * 4` product survived —
+                // including `*` -> `/`, which turns 2048 into 0.
+                //
+                // small_cache() = 2 layers, 2 heads, 4 head_dim, 4 blocks:
+                // per_layer_f32s = 2 * BLOCK_SIZE(16) * 4 = 128, so
+                // 2 layers * 2 (K+V) * 128 f32 * 4 bytes = 2048.
+                assert_eq!(
+                    expected, 2048,
+                    "the advertised buffer size must be the real one"
+                );
             }
             other => panic!("expected InvalidBytes, got {other:?}"),
         }
