@@ -294,11 +294,19 @@ exclude_re = [
   'rope\.rs:351:37: replace < with ==',
   'rope\.rs:370:37: replace < with <=',
   'rope\.rs:370:37: replace < with ==',
+  # Same f32-resolution argument, one level down: `compute_inv_freq_dynamic`
+  # also compares `|factor - 1.0| < f32::EPSILON`. `<=` differs only at exact
+  # equality, where the scaled and unscaled tables are bit-identical in f32.
+  'rope\.rs:418:64: replace < with <=',
+  # `compute_inv_freq_su`'s boundary search, `wavelength_at(i) > orig_max`.
+  # The wavelength is `2π × theta^(2i/d)` — it carries a factor of π, so it can
+  # never equal an integer `orig_max`, and `orig_max as f32` is exact for any
+  # window size in use. `>=` therefore picks the same `i` as `>`. Measured: the
+  # whole `su` test set stays green under the rewrite.
+  'rope\.rs:457:37: replace > with >=',
   'rope\.rs:351:24: replace - with \+',
-  'rope\.rs:351:37: replace < with ==',
   'rope\.rs:370:24: replace - with \+',
   'rope\.rs:370:24: replace - with /',
-  'rope\.rs:370:37: replace < with ==',
 
   # `AWQQuantization::dequantize`'s per-element group-index fallback. It is
   # DEAD CODE: `g_idx_data` is already materialised above it by

@@ -1115,3 +1115,92 @@ mod inv_freq_scaling {
         );
     }
 }
+
+mod inv_freq_dynamic {
+    use super::*;
+    use candle_core::DType;
+
+    fn q(head_dim: usize) -> Tensor {
+        Tensor::zeros(
+            (1usize, 1usize, 1usize, head_dim),
+            DType::F32,
+            &candle_core::Device::Cpu,
+        )
+        .expect("probe tensor")
+    }
+
+    /// Without `orig_max`, Dynamic cannot compute a ratio and must fall back.
+    #[test]
+    fn dynamic_without_original_max_falls_back_to_default() {
+        let probe = q(4);
+        let got = compute_inv_freq_dynamic(&probe, 10_000.0, 4.0, None, 2000);
+        let base = compute_inv_freq_for_head_dim(4, 10_000.0);
+        assert_eq!(
+            got, base,
+            "a missing original window must give the unscaled table"
+        );
+    }
+
+    /// A sequence that fits the original window must NOT be scaled.
+    ///
+    /// `cur_seq_len <= orig_max` is the guard; relaxing it to `<` scales the
+    /// exactly-fitting case, which changes every frequency.
+    #[test]
+    fn dynamic_does_not_scale_within_the_original_window() {
+        let probe = q(4);
+        let base = compute_inv_freq_for_head_dim(4, 10_000.0);
+
+        for cur in [0usize, 50, 100] {
+            let got = compute_inv_freq_dynamic(&probe, 10_000.0, 4.0, Some(100), cur);
+            assert_eq!(
+                got, base,
+                "cur_seq_len {cur} <= orig_max 100 must not scale; got {got:?}"
+            );
+        }
+    }
+
+    /// Past the original window the table IS recomputed.
+    ///
+    /// `factor * (cur/orig) - (factor - 1)` = `4 * 2 - 3` = 5 for cur = 200,
+    /// orig = 100. That becomes `theta' = 10000 * 5^2 = 250000` (head_dim 4 ->
+    /// exponent 2), so `inv_freq[1] = 1/sqrt(250000) = 0.002` instead of 0.01.
+    #[test]
+    fn dynamic_scales_past_the_original_window() {
+        let probe = q(4);
+
+        let got = compute_inv_freq_dynamic(&probe, 10_000.0, 4.0, Some(100), 200);
+
+        assert!(
+            (got[0] - 1.0).abs() < 1e-6,
+            "the zeroth frequency is always 1.0; got {got:?}"
+        );
+        assert!(
+            (got[1] - 0.002).abs() < 1e-7,
+            "past the window theta' = 250000 so inv_freq[1] = 0.002, got {}. \
+             A `+` or `/` in the scale formula gives a different theta",
+            got[1]
+        );
+    }
+
+    /// The `||` in the combined guard: BOTH conditions must be able to return
+    /// early on their own.
+    ///
+    /// Relaxing `||` to `&&` returns early only when the sequence fits AND the
+    /// factor is 1; a factor of 1 past the window would then be scaled, which
+    /// multiplies theta by `1^(d/(d-2)) = 1` — no change — so that branch is
+    /// invisible. The visible case is a factor of 1 INSIDE the window: `&&`
+    /// still returns early there, so this test pins the `<=` side instead and
+    /// the `&&` rewrite is registered as an equivalence.
+    #[test]
+    fn dynamic_factor_of_one_is_a_no_op_past_the_window() {
+        let probe = q(4);
+        let base = compute_inv_freq_for_head_dim(4, 10_000.0);
+
+        let got = compute_inv_freq_dynamic(&probe, 10_000.0, 1.0, Some(100), 200);
+        assert_eq!(
+            got, base,
+            "factor 1.0 means no scaling even past the window; the dynamic \
+             scale would be 1*(200/100) - 0 = 2, but the guard returns first"
+        );
+    }
+}
