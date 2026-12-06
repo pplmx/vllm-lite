@@ -93,4 +93,85 @@ mod tests {
         let format = QuantizationFormat::GgufQ4_K_M;
         assert_eq!(format, QuantizationFormat::GgufQ4_K_M);
     }
+
+    /// The dequantizer is a zero-filling STUB, and this pins that.
+    ///
+    /// `dequantize_to_f32` ignores `data` / `scales` / `zeros` entirely and
+    /// returns a zero tensor of the right shape (ADR-022). That is a trap for
+    /// any caller that reaches it without going through `load_gguf_tensors`:
+    /// shape-correct, value-meaningless output with no error.
+    ///
+    /// This test exists so a future real parser has to CHANGE it. Until then,
+    /// a passing test asserting "all zeros" is the machine-checkable form of
+    /// the ADR's warning, and the assertion below fails loudly the moment the
+    /// stub starts returning real values.
+    #[test]
+    fn dequantize_to_f32_is_a_zero_filling_stub() {
+        let tensor = QuantizedTensor {
+            // Deliberately non-zero payload: if the stub ever starts honouring
+            // `data`, this fixture produces values that are NOT all zero.
+            data: vec![0xFF; 8],
+            scales: vec![0.5, 0.25],
+            zeros: Some(vec![1.0, 2.0]),
+            format: QuantizationFormat::GgufQ4_K_M,
+            shape: vec![2, 3],
+        };
+
+        let out = tensor
+            .dequantize_to_f32()
+            .expect("the stub allocates a tensor and never fails");
+        assert_eq!(
+            out.dims(),
+            &[2, 3],
+            "the stub must preserve the declared shape"
+        );
+
+        let values: Vec<f32> = out
+            .flatten_all()
+            .expect("flattening a contiguous tensor cannot fail")
+            .to_vec1()
+            .expect("the tensor is f32");
+        assert!(
+            values.iter().all(|v| *v == 0.0),
+            "dequantize_to_f32 is a stub that returns ZEROS (ADR-022); it \
+             returned {values:?}. If a real Q4_K_M dequantizer landed, update \
+             this test and remove the stub-trap note from ADR-022."
+        );
+    }
+
+    /// `dequantize_to_f16` inherits the same stub behaviour.
+    ///
+    /// It delegates to `dequantize_to_f32` and casts, so it carries the same
+    /// trap — and a caller might reasonably reach for the f16 variant without
+    /// noticing the f32 note.
+    #[test]
+    fn dequantize_to_f16_inherits_the_zero_filling_stub() {
+        let tensor = QuantizedTensor {
+            data: vec![0xFF; 8],
+            scales: vec![0.5],
+            zeros: None,
+            format: QuantizationFormat::GgufQ8_0,
+            shape: vec![4],
+        };
+
+        let out = tensor
+            .dequantize_to_f16()
+            .expect("the stub allocates a tensor and never fails");
+        assert_eq!(out.dims(), &[4]);
+        assert_eq!(out.dtype(), DType::F16, "the f16 variant must return f16");
+
+        // `f16` (the Rust type) is unstable, so read the values back through
+        // an f32 cast rather than `to_vec1::<f16>()`.
+        let values: Vec<f32> = out
+            .to_dtype(DType::F32)
+            .expect("f16 -> f32 widening cannot fail")
+            .flatten_all()
+            .expect("flattening a contiguous tensor cannot fail")
+            .to_vec1()
+            .expect("the tensor is f32 after the cast");
+        assert!(
+            values.iter().all(|v| *v == 0.0),
+            "dequantize_to_f16 inherits the zero stub (ADR-022); got {values:?}"
+        );
+    }
 }

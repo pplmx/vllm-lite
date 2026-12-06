@@ -85,7 +85,11 @@ Harder / new risks:
 - **`dequantize_to_f32` returning zeros is a live trap.** A future caller that
   reaches it without going through `load_gguf_tensors` gets shape-correct,
   value-meaningless tensors and no error. Any real GGUF work must replace it
-  before any other code path may call it.
+  before any other code path may call it. Pinned by
+  `quantize::types::tests::dequantize_to_f32_is_a_zero_filling_stub` and its
+  `dequantize_to_f16_inherits_the_zero_filling_stub` sibling: both fixtures
+  carry a NON-ZERO `data` payload, so they fail the moment the stub starts
+  honouring its inputs — which is the signal to update this section.
 - **The `gguf` feature's name invites the wrong assumption.** It reads as
   "GGUF support"; it means "GGUF recognition". The doc tables are the only
   place that distinction is visible, so they must stay accurate.
