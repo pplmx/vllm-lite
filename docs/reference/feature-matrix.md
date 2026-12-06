@@ -77,12 +77,12 @@ Model architectures + checkpoint loading. **Has a `default = []`
 feature** (i.e., no features enabled by default — the CPU-only
 candle build is the baseline).
 
-| Feature      | Description                                                                  | Enables                                                                      |
-| ------------ | ---------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
-| `cuda`       | Enable Candle's CUDA backend for GPU forward passes.                         | `candle-core/cuda`, `candle-nn/cuda`.                                        |
-| `gguf`       | Enable GGUF-format weight loading (used by quantized checkpoints).           | `dep:gguf`.                                                                  |
-| `multi-node` | Enable model-side distributed-cache wiring (mirrors `vllm-core/multi-node`). | `dep:vllm-dist` (optional dep upgraded to required when this feature is on). |
-| `full`       | Convenience aggregate: `cuda` + `gguf`.                                      | `["cuda", "gguf"]`.                                                          |
+| Feature      | Description                                                                                                                                                                               | Enables                                                                      |
+| ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| `cuda`       | Enable Candle's CUDA backend for GPU forward passes.                                                                                                                                      | `candle-core/cuda`, `candle-nn/cuda`.                                        |
+| `gguf`       | GGUF **format detection** only — enabling it lets the loader recognize a `.gguf` path and fail with an explicit "not yet loadable" error. The Q4_K_M parser itself is deferred (ADR-009). | `dep:gguf`.                                                                  |
+| `multi-node` | Enable model-side distributed-cache wiring (mirrors `vllm-core/multi-node`).                                                                                                              | `dep:vllm-dist` (optional dep upgraded to required when this feature is on). |
+| `full`       | Convenience aggregate: `cuda` + `gguf`.                                                                                                                                                   | `["cuda", "gguf"]`.                                                          |
 
 **Who enables these**:
 

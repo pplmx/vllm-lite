@@ -121,15 +121,15 @@ the single source of truth for the workspace's feature model. The
 matrix doc complements this section and must be updated together
 with it when a feature changes.
 
-| Flag         | Crate                | Description                                                                           |
-| ------------ | -------------------- | ------------------------------------------------------------------------------------- |
-| `cuda`       | model                | Candle CUDA backend                                                                   |
-| `gguf`       | model                | GGUF weight loading                                                                   |
-| `cuda-graph` | core, server         | CUDA Graph capture/replay                                                             |
-| `multi-node` | core, model, testing | Enable `vllm-dist`                                                                    |
-| `full`       | model                | `cuda` + `gguf`                                                                       |
-| `candle`     | traits               | Expose `candle-core` `Tensor` to `ModelBackend` (always-on via core/model/server dep) |
-| `kernels`    | traits               | Gate the CUDA-graph kernel module (always-on via core/model dep)                      |
+| Flag         | Crate                | Description                                                                                                                                                                 |
+| ------------ | -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `cuda`       | model                | Candle CUDA backend                                                                                                                                                         |
+| `gguf`       | model                | GGUF **format detection** only — the Q4_K_M parser is deferred (ADR-009), so a `.gguf` checkpoint is identified and then rejected with an explicit "not yet loadable" error |
+| `cuda-graph` | core, server         | CUDA Graph capture/replay                                                                                                                                                   |
+| `multi-node` | core, model, testing | Enable `vllm-dist`                                                                                                                                                          |
+| `full`       | model                | `cuda` + `gguf`                                                                                                                                                             |
+| `candle`     | traits               | Expose `candle-core` `Tensor` to `ModelBackend` (always-on via core/model/server dep)                                                                                       |
+| `kernels`    | traits               | Gate the CUDA-graph kernel module (always-on via core/model dep)                                                                                                            |
 
 `vllm-dist` exposes **no Cargo features** itself — see
 [`ADR-008`](./adr/ADR-008-vllm-dist-feature-gated.md) for the
