@@ -36,6 +36,11 @@ CONFIG = Path(".cargo/mutants.toml")
 FEATURES = {
     "graph_step.rs": ["--features", "cuda-graph"],
     "tracing_init.rs": ["--features", "opentelemetry"],
+    # `quantize/gguf.rs` — `pub mod gguf` in `quantize/mod.rs` is
+    # `#[cfg(feature = "gguf")]`, and `gguf` is not a default feature. A
+    # default-feature scan of this file reports all 6 mutants MISSED; with the
+    # feature on it is 4 caught / 2 unviable. Measured both ways.
+    "gguf.rs": ["--features", "gguf"],
 }
 
 # The `FEATURES` map above is keyed by BASENAME, so it cannot express "this

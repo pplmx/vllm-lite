@@ -450,6 +450,8 @@ behind `#[cfg(feature = "opentelemetry")]` (not a default feature):
 |                               | `--features opentelemetry` |      4 |      0 |
 | `metrics/**` (228 mutants)    | default                    |    165 | **58** |
 |                               | `--features opentelemetry` |    220 |      0 |
+| `quantize/gguf.rs` (6)        | default                    |      0 |  **6** |
+|                               | `--features gguf`          |      4 |      0 |
 
 The listings are identical within each pair, so nothing about the scan LOOKS
 different. Only the verdicts reveal that one of them never ran the module's
@@ -468,6 +470,21 @@ configuration mistake.
 Every file whose module is feature-gated must be listed there, or its
 exclusions are checked against phantom entries and report `ok` while verifying
 nothing.
+
+**This trap was found three times before the map covered it** — `graph_step.rs`
+(cuda-graph), then `tracing_init.rs` (opentelemetry), then `quantize/gguf.rs`
+(gguf). Each was fixed as a one-off entry. The general check is one command:
+
+```bash
+# every module gated out of the default build, with its feature
+rg -l '^#\[cfg\(feature = "[a-z-]+"\)\]$' crates/*/src --type rust
+```
+
+Any file in that list whose TESTS live inside the gated module needs a
+`FEATURES` entry. Verify by counting its tests both ways:
+`cargo test -p <crate> --lib -- --list | grep <module>` with and without
+`--features <feature>` — `0` then non-zero means the scan would have been
+blind.
 
 ### Exclusions are per mutant, not per line
 
