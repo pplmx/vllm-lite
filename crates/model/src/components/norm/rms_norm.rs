@@ -374,7 +374,10 @@ mod rms_norm_3d_forward_tests {
     fn rms_norm_forward_3d_normalises_each_row() {
         let device = candle_core::Device::Cpu;
         let weight = Tensor::ones(2, DType::F32, &device).unwrap();
-        let norm = RmsNorm::new(weight, 1e-5);
+        // eps = 0.5, not 1e-5: at the default the `+` and `-` spellings differ
+        // by ~2.5e-7, which no tolerance separates. At 0.5 the difference is
+        // visible (measured — a 1e-5 fixture left the `+` -> `-` mutant alive).
+        let norm = RmsNorm::new(weight, 0.5);
 
         let x = Tensor::from_vec(vec![1.0f32, 2.0, 3.0, 4.0], &[1, 2, 2], &device).unwrap();
         let out: Vec<f32> = norm
@@ -385,15 +388,113 @@ mod rms_norm_3d_forward_tests {
             .to_vec1()
             .unwrap();
 
-        // Row 0: variance 2.5 -> [1,2]/sqrt(2.5+1e-5) = [0.6325, 1.2649].
-        // Row 1: variance 12.5 -> [3,4]/sqrt(12.5+1e-5) = [0.8485, 1.1314].
-        let expected = [0.632_455f32, 1.264_911, 0.848_528, 1.131_371];
+        // Row 0: variance 2.5 -> [1,2]/sqrt(2.5+0.5) = [0.5774, 1.1547].
+        // Row 1: variance 12.5 -> [3,4]/sqrt(12.5+0.5) = [0.8321, 1.1094].
+        let expected = [0.577_350_3f32, 1.154_700_5, 0.832_050_3, 1.109_400_4];
         for (got, want) in out.iter().zip(expected) {
             assert!(
                 (got - want).abs() < 1e-4,
                 "3-D RmsNorm::forward must normalise per row to {expected:?}; \
                  got {out:?}. A product instead of a sum in `variance + eps` \
                  sends these to the thousands"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod free_fn_tests {
+    use super::*;
+    use candle_core::DType;
+
+    /// The free `rms_norm`'s 3-D branch, with a LARGE eps.
+    ///
+    /// Every other test calls `RmsNorm::forward` or uses the default `1e-5`,
+    /// where `variance + eps` and `variance - eps` differ by ~1e-6 — below any
+    /// tolerance. At `eps = 0.5` they are `sqrt(2.5+0.5)` vs `sqrt(2.5-0.5)`,
+    /// about 14% apart, and `variance * eps` is wildly different.
+    ///
+    /// Values measured from the implementation: this branch uses `mean(1)`
+    /// WITHOUT keepdim, so the divisor is a `[2]` vector broadcasting along the
+    /// last axis rather than per row.
+    #[test]
+    fn free_rms_norm_3d_uses_the_eps_sum() {
+        let d = candle_core::Device::Cpu;
+        let weight = Tensor::ones(2, DType::F32, &d).unwrap();
+        let x = Tensor::from_vec(vec![1.0f32, 2.0, 3.0, 4.0], &[1, 2, 2], &d).unwrap();
+
+        let out: Vec<f32> = rms_norm(&x, &weight, 0.5)
+            .unwrap()
+            .flatten_all()
+            .unwrap()
+            .to_vec1()
+            .unwrap();
+
+        let expected = [0.577_350_3f32, 0.554_700_2, 1.732_050_9, 1.109_400_4];
+        for (got, want) in out.iter().zip(expected) {
+            assert!(
+                (got - want).abs() < 1e-4,
+                "free rms_norm 3-D must be {expected:?}; got {out:?}. A \
+                 subtraction moves these to [0.577, 0.577, 2.0, 1.155]; a \
+                 product to the thousands"
+            );
+        }
+    }
+
+    /// The free `rms_norm`'s 2-D branch.
+    ///
+    /// This one DOES use `mean_keepdim`, so it normalises per row:
+    /// `[1,2]` -> 0.5774, 1.1547 and `[3,4]` -> 0.8321, 1.1094 at eps 0.5.
+    #[test]
+    fn free_rms_norm_2d_uses_the_eps_sum() {
+        let d = candle_core::Device::Cpu;
+        let weight = Tensor::ones(2, DType::F32, &d).unwrap();
+        let x = Tensor::from_vec(vec![1.0f32, 2.0, 3.0, 4.0], &[2, 2], &d).unwrap();
+
+        let out: Vec<f32> = rms_norm(&x, &weight, 0.5)
+            .unwrap()
+            .flatten_all()
+            .unwrap()
+            .to_vec1()
+            .unwrap();
+
+        let expected = [0.577_350_3f32, 1.154_700_5, 0.832_050_3, 1.109_400_4];
+        for (got, want) in out.iter().zip(expected) {
+            assert!(
+                (got - want).abs() < 1e-4,
+                "free rms_norm 2-D must normalise per row to {expected:?}; got \
+                 {out:?}"
+            );
+        }
+    }
+
+    /// The free `rms_norm`'s catch-all arm: 4-D and higher.
+    ///
+    /// `dims.len()` is neither 3 nor 2, so this `else` runs. `mean(1)` needs a
+    /// dim of index 1, so a 1-D tensor errors out before reaching the eps; a
+    /// 4-D one does not. With `[1, 1, 2, 2]`, `mean(1)` reduces the size-1 dim
+    /// and the variance is simply `x^2`, which makes the expected values easy
+    /// to state.
+    #[test]
+    fn free_rms_norm_4d_reaches_the_catch_all_arm() {
+        let d = candle_core::Device::Cpu;
+        let weight = Tensor::ones(2, DType::F32, &d).unwrap();
+        let x = Tensor::from_vec(vec![1.0f32, 2.0, 3.0, 4.0], &[1, 1, 2, 2], &d).unwrap();
+
+        let out: Vec<f32> = rms_norm(&x, &weight, 0.5)
+            .unwrap()
+            .flatten_all()
+            .unwrap()
+            .to_vec1()
+            .unwrap();
+
+        // x / sqrt(x^2 + 0.5)
+        let expected = [0.816_496_6f32, 0.942_809, 0.973_328_6, 0.984_731];
+        for (got, want) in out.iter().zip(expected) {
+            assert!(
+                (got - want).abs() < 1e-4,
+                "4-D rms_norm must be {expected:?}; got {out:?}. A subtraction \
+                 gives [1.414, 1.069, 1.029, 1.016]"
             );
         }
     }
