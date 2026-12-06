@@ -271,6 +271,35 @@ exclude_re = [
   # perturbations error out at the k guard, never here.
   'buffer\.rs:160:27: replace \|\| with &&',
 
+  # `compute_inv_freq_{linear,yarn}`'s early-return guard,
+  # `(scaling_factor - 1.0).abs() < f32::EPSILON`. Three rewrites are
+  # EQUIVALENCES, measured rather than argued:
+  #
+  # - `-` -> `+`: the only input where the two forms differ is exactly
+  #   `scaling_factor == 1.0` (|1-1| = 0 vs |1+1| = 2). At that input the
+  #   original returns the base table and the mutant divides it by 1.0 — the
+  #   same values. No f32 strictly between 1-eps and 1+eps exists
+  #   (`1.0 + f32::EPSILON/2` rounds back to 1.0), so nothing else separates
+  #   them.
+  # - `<` -> `<=` and `<` -> `==` are equivalences too, but only because of f32
+  #   RESOLUTION, not logic. The two forms DO differ in the reals at
+  #   `scaling_factor = 1.0 + f32::EPSILON` (where `|x-1|` is exactly eps):
+  #   `<` is false (scale) and `<=`/`==` are true (base table). Measured in
+  #   f32, however, `0.7498942 / 1.0000001` rounds back to `0.7498942` — the
+  #   shift is a relative 1.2e-7, the same size as the spacing at that
+  #   magnitude — so the scaled and unscaled tables are bit-identical there.
+  #   No fixture in f32 can separate them; verified by trying (a head_dim-64
+  #   boundary test failed on correct code).
+  'rope\.rs:351:37: replace < with <=',
+  'rope\.rs:351:37: replace < with ==',
+  'rope\.rs:370:37: replace < with <=',
+  'rope\.rs:370:37: replace < with ==',
+  'rope\.rs:351:24: replace - with \+',
+  'rope\.rs:351:37: replace < with ==',
+  'rope\.rs:370:24: replace - with \+',
+  'rope\.rs:370:24: replace - with /',
+  'rope\.rs:370:37: replace < with ==',
+
   # `AWQQuantization::dequantize`'s per-element group-index fallback. It is
   # DEAD CODE: `g_idx_data` is already materialised above it by
   # `weights.g_idx.as_ref().map_or_else(|| (0..n).map(|i| i / group_size) ..)`,

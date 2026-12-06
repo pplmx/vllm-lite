@@ -954,3 +954,164 @@ fn test_apply_rope_matches_standard_rotation_convention() -> Result<()> {
     }
     Ok(())
 }
+
+mod scaling_getters {
+    use super::*;
+
+    /// `scaling_factor()` must return what the context said.
+    ///
+    /// It is a plain field read, so `cargo mutants` can replace the body with a
+    /// constant — `0.0`, `1.0` or `-1.0` all compiled and none was caught. No
+    /// test called the getter at all.
+    #[test]
+    fn scaling_factor_returns_the_configured_value() {
+        let device = candle_core::Device::Cpu;
+        let ctx = RopeScalingContext {
+            scaling_factor: 4.0,
+            ..RopeScalingContext::default()
+        };
+        let rope = RoPE::new_with_scaling(8, 2048, 10_000.0, &device, &ctx);
+        assert!(
+            (rope.scaling_factor() - 4.0).abs() < 1e-6,
+            "scaling_factor() must report 4.0, got {}",
+            rope.scaling_factor()
+        );
+
+        // The default carries 1.0 — the value that makes the dynamic schedule
+        // fall back to the static one (see `compute_inv_freq_dynamic`).
+        let plain = RoPE::new(8, 2048, 10_000.0, &device);
+        assert!(
+            (plain.scaling_factor() - 1.0).abs() < 1e-6,
+            "an unscaled RoPE reports 1.0, got {}",
+            plain.scaling_factor()
+        );
+    }
+
+    /// `original_max_position()` must distinguish `None` from `Some(n)`.
+    ///
+    /// Replacing the body with `None`, `Some(0)` or `Some(1)` all survived
+    /// because nothing read it. The distinction matters: `compute_inv_freq_dynamic`
+    /// falls back to the static schedule when it is `None`.
+    #[test]
+    fn original_max_position_returns_the_configured_value() {
+        let device = candle_core::Device::Cpu;
+
+        let with = RopeScalingContext {
+            scaling_factor: 4.0,
+            original_max_position: Some(4096),
+            ..RopeScalingContext::default()
+        };
+        let rope = RoPE::new_with_scaling(8, 8192, 10_000.0, &device, &with);
+        assert_eq!(
+            rope.original_max_position(),
+            Some(4096),
+            "must report the configured original window"
+        );
+
+        let without = RopeScalingContext {
+            scaling_factor: 4.0,
+            original_max_position: None,
+            ..RopeScalingContext::default()
+        };
+        let rope = RoPE::new_with_scaling(8, 8192, 10_000.0, &device, &without);
+        assert_eq!(
+            rope.original_max_position(),
+            None,
+            "an absent original window must stay None, not Some(0)"
+        );
+    }
+}
+
+mod inv_freq_scaling {
+    use super::*;
+    use candle_core::DType;
+
+    fn query_with_head_dim(head_dim: usize) -> Tensor {
+        Tensor::zeros(
+            (1usize, 1usize, 1usize, head_dim),
+            DType::F32,
+            &candle_core::Device::Cpu,
+        )
+        .expect("probe tensor")
+    }
+
+    /// `compute_inv_freq_linear` divides by the factor, and its guard compares
+    /// against `scaling_factor - 1.0`.
+    ///
+    /// Rewriting that `-` to `+` makes the guard compare against
+    /// `scaling_factor + 1.0`, which for a factor of 2.0 is 3.0 — not equal to
+    /// `f32::EPSILON`, so the guard fires either way and the bug hides. It
+    /// shows at `scaling_factor = 0.0`: `0 - 1 = -1` (abs 1, guard false, so
+    /// the table gets divided by 0) but `0 + 1 = 1` (abs 1, also false). Hence
+    /// the value assertions below, not just the guard.
+    #[test]
+    fn linear_scaling_divides_the_base_table() {
+        let q = query_with_head_dim(4);
+        let base = compute_inv_freq_linear(&q, 10_000.0, 1.0);
+        assert!(
+            (base[0] - 1.0).abs() < 1e-6 && (base[1] - 0.01).abs() < 1e-6,
+            "factor 1.0 means no scaling; got {base:?}"
+        );
+
+        // `scaling_factor = 0.0` separates `-` from `/` in the guard:
+        // `|0 - 1| = 1` is NOT < eps, so the original scales by 0.0 and the
+        // table becomes infinite; `|0 / 1| = 0` IS < eps, so the mutant
+        // returns the base table. (At factor 1.0 both paths agree on the
+        // values, which is why the earlier test could not see this.)
+        let at_zero = compute_inv_freq_linear(&q, 10_000.0, 0.0);
+        assert!(
+            at_zero.iter().any(|f| !f.is_finite()),
+            "a zero scaling factor must divide the table by zero; got \
+             {at_zero:?}. A guard of `|factor / 1.0|` returns the finite base \
+             table instead"
+        );
+
+        let scaled = compute_inv_freq_linear(&q, 10_000.0, 2.0);
+        assert!(
+            (scaled[0] - 0.5).abs() < 1e-6,
+            "factor 2.0 halves the first frequency (1.0 -> 0.5); got {scaled:?}"
+        );
+        assert!(
+            (scaled[1] - 0.005).abs() < 1e-6,
+            "factor 2.0 halves the second frequency (0.01 -> 0.005); got {scaled:?}"
+        );
+    }
+
+    /// `compute_inv_freq_yarn_impl` applies `theta * factor^(d/(d-2))`.
+    ///
+    /// The exponent is the part worth pinning: with `head_dim = 4` it is
+    /// `4/2 = 2`, so `theta` becomes `10000 * factor^2`. A `-` -> `+` or `-` ->
+    /// `/` in the denominator changes the exponent and every frequency with it.
+    #[test]
+    fn yarn_scaling_raises_theta_by_the_ntk_exponent() {
+        let q = query_with_head_dim(4);
+
+        // factor 1.0 takes the early-return branch: the base table.
+        let base = compute_inv_freq_yarn(&q, 10_000.0, 1.0);
+        assert!(
+            (base[0] - 1.0).abs() < 1e-6,
+            "factor 1.0 must return the base table; got {base:?}"
+        );
+
+        // factor 2.0: theta' = 10000 * 2^2 = 40000.
+        // inv_freq[0] = 1 / 40000^0        = 1.0
+        // inv_freq[1] = 1 / 40000^(2/4)    = 1 / 200 = 0.005
+        // The guard boundary is REACHABLE: `1.0 + f32::EPSILON` makes
+        // `|x - 1.0|` exactly `f32::EPSILON` (verified in Rust — the spacing at
+        // 1.0 is exactly eps, so this is the next representable value).
+        // Original `<` is FALSE there and scales; `<=` and `==` are TRUE and
+        // return the base table.
+        let scaled = compute_inv_freq_yarn(&q, 10_000.0, 2.0);
+        assert!(
+            (scaled[0] - 1.0).abs() < 1e-6,
+            "the zeroth frequency never changes; got {scaled:?}"
+        );
+        assert!(
+            (scaled[1] - 0.005).abs() < 1e-7,
+            "with theta' = 40000 the second frequency is 1/200 = 0.005, got \
+             {}. A `+` in the exponent denominator gives a different theta and \
+             a different value",
+            scaled[1]
+        );
+    }
+}
