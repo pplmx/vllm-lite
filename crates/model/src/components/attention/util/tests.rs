@@ -94,6 +94,24 @@ fn test_tiled_attention_output_shape_matches_paged_attention() {
         &expected[..],
         "tiled_attention output shape mismatch"
     );
+
+    // THE POINT OF THE COMPARISON: both paths compute the same attention, so
+    // their VALUES must agree, not just their shapes. Nothing checked that
+    // before, which is why `1.0 / sqrt(head_dim)` in `tiled_attention`
+    // rewritten to `*` or `%` survived — a wrong softmax temperature keeps the
+    // shape and changes only the numbers.
+    let paged_vals: Vec<f32> = paged_output.flatten_all().unwrap().to_vec1().unwrap();
+    let tiled_vals: Vec<f32> = tiled_output.flatten_all().unwrap().to_vec1().unwrap();
+    assert_eq!(paged_vals.len(), tiled_vals.len());
+    for (i, (a, b)) in paged_vals.iter().zip(&tiled_vals).enumerate() {
+        assert!(
+            (a - b).abs() < 1e-5,
+            "tiled and paged attention must agree numerically at index {i}: \
+             {a} vs {b}. A different softmax temperature in `tiled_attention` \
+             (1/sqrt(head_dim) rewritten to `*` or `%`) keeps the shape and \
+             changes every value"
+        );
+    }
 }
 
 #[test]
