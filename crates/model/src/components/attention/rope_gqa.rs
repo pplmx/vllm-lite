@@ -463,3 +463,72 @@ fn build_rope(
 // (max abs diff < 1e-4).
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod qk_norm_tests {
+    use super::*;
+    use candle_core::{DType, Device, Tensor};
+    use candle_nn::VarMap;
+
+    /// `apply_qk_norm` reshapes to `batch * num_heads * seq_len` before the
+    /// norm and back after. That product was never exercised: `has_q_norm()`
+    /// is false for every fixture in the repo, so the whole `if` branch — both
+    /// the q side (line 227) and the k side (line 238) — was dead in tests.
+    ///
+    /// With `batch = 2, num_heads = 2, seq_len = 3` the product is 12 while
+    /// `batch / num_heads / seq_len` is 0 — the reshape then fails loudly
+    /// rather than silently producing a wrong answer, which is what makes this
+    /// observable at all.
+    #[test]
+    fn apply_qk_norm_handles_non_unit_batch_heads_and_seq() -> Result<()> {
+        let device = Device::Cpu;
+        // num_kv_heads must be > 1 too: with 1, `batch / 1 / seq` is 0 and the
+        // k-side reshape produces an empty tensor that trips nothing (measured
+        // — a kv_heads=1 fixture left the k mutant alive).
+        let (hidden, num_heads, num_kv_heads, head_dim) = (8usize, 2usize, 2usize, 4usize);
+
+        let varmap = VarMap::new();
+        let vb = candle_nn::VarBuilder::from_varmap(&varmap, DType::F32, &device);
+        let attn = RopeGqaAttention::new(
+            hidden,
+            num_heads,
+            num_kv_heads,
+            head_dim,
+            10_000.0,
+            Some(vb),
+            AttentionConfig::default(),
+            true, // <-- QK-norm ON; every other fixture leaves this false
+        )?;
+        assert!(
+            attn.inner.has_q_norm(),
+            "fixture check: QK-norm must be enabled or the branch stays dead"
+        );
+
+        let (batch, seq) = (2usize, 3usize);
+        let q = Tensor::randn(0.0f32, 1.0, (batch, num_heads, seq, head_dim), &device)?;
+        let k = Tensor::randn(0.0f32, 1.0, (batch, num_kv_heads, seq, head_dim), &device)?;
+
+        let (q_out, k_out) = attn.apply_qk_norm(q, k, batch, seq)?;
+
+        // `apply_qk_norm` transposes to `[batch, seq, heads, dim]` for the
+        // flattened norm and transposes BACK to heads-major inside each arm —
+        // but the outer `q.transpose(1, 2)?` at the end of the q arm makes the
+        // returned layout `[batch, seq, heads, dim]`. Pinned here so the
+        // contract is explicit rather than assumed.
+        assert_eq!(q_out.dims(), &[batch, seq, num_heads, head_dim]);
+        assert_eq!(k_out.dims(), &[batch, seq, num_kv_heads, head_dim]);
+
+        // Both outputs must be finite — a broken reshape product shows up as a
+        // shape error above, but a wrong one that happened to divide evenly
+        // would not.
+        for (name, t) in [("q", &q_out), ("k", &k_out)] {
+            let v: Vec<f32> = t.flatten_all()?.to_vec1()?;
+            assert!(
+                v.iter().all(|x| x.is_finite()),
+                "{name} after QK-norm must be finite; got {v:?}"
+            );
+        }
+
+        Ok(())
+    }
+}
