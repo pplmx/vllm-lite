@@ -113,6 +113,54 @@ mod tests {
     use std::path::Path;
     use tempfile::TempDir;
 
+    /// The `FormatLoader` impl must DELEGATE, and the delegation must not
+    /// recurse.
+    ///
+    /// `Self::can_load(path)` looks like an infinite loop inside a trait impl,
+    /// but Rust resolves it to the INHERENT `SafetensorsLoader::can_load`
+    /// beside it when one exists — verified by calling the trait form, which
+    /// returns instead of overflowing the stack. What no existing test checked
+    /// is that it still DELEGATES: every previous test calls the inherent
+    /// method directly, so replacing the trait body with a constant would go
+    /// unnoticed. Hence a path the predicate REJECTS — `true` then disagrees.
+    #[test]
+    fn trait_can_load_delegates_rather_than_constant_folding() {
+        use crate::loader::FormatLoader;
+
+        for (path, expected) in [
+            (Path::new("model.safetensors"), true),
+            (Path::new("model.bin"), false),
+            (Path::new("model.unknown"), false),
+        ] {
+            assert_eq!(
+                <SafetensorsLoader as FormatLoader>::can_load(path),
+                expected,
+                "the trait impl must delegate to the inherent predicate; \
+                 a constant `true`/`false` would pass for one path and fail here"
+            );
+        }
+    }
+
+    /// ...and the same for `load`, which must reach the real safetensors
+    /// reader rather than returning an empty map.
+    ///
+    /// A missing file makes `load_safetensors` return `Err`; a stub returning
+    /// `Ok(HashMap::new())` would not.
+    #[test]
+    fn trait_load_reports_missing_files_instead_of_an_empty_map() {
+        use crate::loader::FormatLoader;
+
+        let err = <SafetensorsLoader as FormatLoader>::load(
+            Path::new("/nonexistent/model.safetensors"),
+            &candle_core::Device::Cpu,
+        )
+        .expect_err("a missing checkpoint must be an error, not an empty map");
+        assert!(
+            !err.to_string().is_empty(),
+            "the reader's error must carry a message"
+        );
+    }
+
     #[test]
     fn test_can_load_safetensors_file() {
         let path = Path::new("model.safetensors");

@@ -41,6 +41,13 @@ FEATURES = {
     # default-feature scan of this file reports all 6 mutants MISSED; with the
     # feature on it is 4 caught / 2 unviable. Measured both ways.
     "gguf.rs": ["--features", "gguf"],
+    # `loader/format.rs` — `gguf_loader` and its `pub use` are
+    # `#[cfg(feature = "gguf")]`. A default scan leaves 9 missed (6 of them
+    # gguf-related phantoms whose tests are compiled out); with the feature on
+    # it is 3 missed, and those 3 are the `SafetensorsLoader` delegation gaps
+    # now covered by `trait_can_load_delegates_rather_than_constant_folding`
+    # and `trait_load_reports_missing_files_instead_of_an_empty_map`.
+    "format.rs": ["--features", "gguf"],
 }
 
 # The `FEATURES` map above is keyed by BASENAME, so it cannot express "this
