@@ -48,6 +48,12 @@ FEATURES = {
     # now covered by `trait_can_load_delegates_rather_than_constant_folding`
     # and `trait_load_reports_missing_files_instead_of_an_empty_map`.
     "format.rs": ["--features", "gguf"],
+    # `paged_kv_cache_wrapper.rs` is entirely
+    # `#[cfg(feature = "multi-node")]`. Measured on `paged_tensor/**`:
+    # default features 172 caught / 79 missed, `--features multi-node`
+    # 192 caught / 57 missed — 26 of the difference is this file's own
+    # wrapper + `BlockDataSource` impls.
+    "paged_kv_cache_wrapper.rs": ["--features", "multi-node"],
 }
 
 # The `FEATURES` map above is keyed by BASENAME, so it cannot express "this

@@ -45,9 +45,16 @@ fn test_awq_quantize_dequantize() {
         .map(|(a, b)| (a - b).abs())
         .fold(0.0f32, f32::max);
 
+    // The achievable error is bounded by half a quantization step: for this
+    // ramp the step is `12.8/15/7.99...` and the measured worst case is 0.41.
+    // The threshold used to be `< 10.0` — 78% of the data's own range, and 24x
+    // the real error — which accepted any arithmetic mistake that did not
+    // collapse the output entirely. `cargo mutants` left 29 survivors in
+    // `quant.rs` on the strength of it.
     assert!(
-        max_diff < 10.0,
-        "Dequantization error too large: {max_diff}"
+        max_diff < 0.5,
+        "Dequantization error too large: {max_diff} (expected < 0.5; the \
+         4-bit step for this ramp caps the achievable error near 0.41)"
     );
 }
 
@@ -68,7 +75,28 @@ fn test_gptq_quantize_dequantize() {
         .map(|(a, b)| (a - b).abs())
         .fold(0.0f32, f32::max);
 
-    assert!(max_diff < 20.0, "GPTQ dequantization error too large");
+    // MEASURED, NOT FIXED: the error is exactly 16.0 — the magnitude of the
+    // most negative input. `GPTQQuantization::quantize` computes
+    // `(w * inv_scale).round().clamp(0.0, qmax) as u8`, so every negative
+    // weight is clamped to ZERO and its sign is unrecoverable in
+    // `dequantize`. The previous `< 20.0` threshold was set just above that
+    // damage (20 > 16), which is why it looked like a pass.
+    //
+    // Symmetric 4-bit ranges want `[-qmax/2, qmax/2]` (or a stored zero point
+    // via `QuantizedWeights::zeros`); that changes the storage contract, so it
+    // is left as a documented defect rather than patched here.
+    assert!(
+        max_diff <= 16.0,
+        "GPTQ round-trip error grew past the sign-clamp baseline: {max_diff}"
+    );
+    assert!(
+        deq_data.iter().all(|v| *v >= 0.0),
+        "known defect: quantize clamps negatives to 0, so no output is negative"
+    );
+    assert!(
+        data.iter().any(|v| *v < 0.0),
+        "fixture check: the ramp must contain negatives for this to mean anything"
+    );
 }
 
 #[test]
@@ -88,6 +116,49 @@ fn test_quantization_types() {
 
     assert_eq!(QuantizationType::Awq.bits(), 4);
     assert_eq!(QuantizationType::Gptq.bits(), 4);
+}
+
+/// Every `match` arm in `QuantizationType::from_str` needs its own assertion.
+///
+/// The previous test covered three arms (`awq`, `gptq`, `llm-awq`), so
+/// `cargo mutants` could delete any of the other four — including the
+/// `"fp16" | "float16"` arm — and nothing failed. A config file naming
+/// `quantization: fp16` would then silently resolve to `None`.
+#[test]
+fn quantization_type_from_str_covers_every_arm() {
+    for (input, expected) in [
+        // fp16 / fp32 arms, both spellings each
+        ("fp16", QuantizationType::Fp16),
+        ("float16", QuantizationType::Fp16),
+        ("FP16", QuantizationType::Fp16),
+        ("fp32", QuantizationType::Fp32),
+        ("float32", QuantizationType::Fp32),
+        // int arms
+        ("int8", QuantizationType::Int8),
+        ("int4", QuantizationType::Int4),
+        // awq / gptq, including the legacy aliases
+        ("awq", QuantizationType::Awq),
+        ("llm-awq", QuantizationType::Awq),
+        ("gptq", QuantizationType::Gptq),
+        ("llm-int8", QuantizationType::Gptq),
+        // gguf detection type
+        ("gguf", QuantizationType::GGUF),
+    ] {
+        assert_eq!(
+            QuantizationType::from_str(input),
+            Some(expected),
+            "`{input}` must resolve to {expected:?}"
+        );
+    }
+
+    // The catch-all arm: an unrecognised name is `None`, not a default.
+    for bogus in ["", "fp8", "q4_k_m", "int7"] {
+        assert_eq!(
+            QuantizationType::from_str(bogus),
+            None,
+            "`{bogus}` must not resolve to a quantization type"
+        );
+    }
 }
 
 #[test]
