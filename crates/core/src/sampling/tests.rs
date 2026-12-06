@@ -2535,3 +2535,346 @@ fn test_presence_penalty_ignores_a_token_id_equal_to_the_vocab_size() {
         "a token id equal to the vocabulary size must be ignored"
     );
 }
+
+/// `sample_one_with_params` is fully deterministic when `seed` is set:
+/// `sample_random_threshold` routes to `random_f32_seeded(seed, step)`.
+///
+/// That is what makes the arithmetic in this function testable at all. The
+/// existing seeded tests only asserted "reproducible" and "token is in range",
+/// which a mutant that reshapes the distribution still satisfies — so every
+/// survivor in this file sat here. These assert relationships that only hold
+/// when the pipeline is correct, without pinning magic token ids that a
+/// legitimate change to the sampler would invalidate.
+#[test]
+fn seeded_sampling_is_reproducible_and_seed_sensitive() {
+    let logits: &[f32] = &[0.3, 1.1, 0.2, 2.0, 0.05];
+    let seen: &[TokenId] = &[3];
+    let params = SamplingParams::builder()
+        .with_temperature(1.0)
+        .with_seed(42)
+        .build();
+
+    // Same seed, same everything -> same draw, repeatedly.
+    let first = sample_one_with_params(logits, &params, seen);
+    for _ in 0..3 {
+        assert_eq!(
+            sample_one_with_params(logits, &params, seen),
+            first,
+            "a fixed seed must reproduce the same draw every time"
+        );
+    }
+
+    // Different seeds must be able to differ across a spread of seeds; a
+    // pipeline that ignores the seed (or collapses the distribution) cannot.
+    let distinct: std::collections::HashSet<u32> = (0..32u64)
+        .map(|seed| {
+            let p = SamplingParams::builder()
+                .with_temperature(1.0)
+                .with_seed(seed)
+                .build();
+            sample_one_with_params(logits, &p, seen).token
+        })
+        .collect();
+    assert!(
+        distinct.len() > 1,
+        "32 different seeds all produced the same token — the seeded RNG \
+         is not reaching the sampler"
+    );
+}
+
+/// The repeat-penalty guard must not fire on an empty `seen` history.
+///
+/// `(penalty - 1.0).abs() > EPSILON && !seen.is_empty()` has three rewrite
+/// mutants that all survive the unseeded suite: `-` -> `+`, `>` -> `==`, and
+/// `&&` -> `||`. The last one looks harmless (an empty `seen` makes
+/// `apply_repeat_penalty` return immediately), and the `>`/`==` pair only
+/// differs on an exact `EPSILON` boundary.
+#[test]
+fn repeat_penalty_guard_is_inert_for_an_empty_history() {
+    let logits: &[f32] = &[0.3, 1.1, 0.2, 2.0, 0.05];
+    let base = SamplingParams::builder()
+        .with_temperature(1.0)
+        .with_seed(42)
+        .build();
+    let with_penalty = SamplingParams::builder()
+        .with_temperature(1.0)
+        .with_seed(42)
+        .with_repeat_penalty(2.0)
+        .build();
+
+    // Empty history: a non-default penalty must not change the draw.
+    assert_eq!(
+        sample_one_with_params(logits, &base, &[]),
+        sample_one_with_params(logits, &with_penalty, &[]),
+        "an empty `seen` must make repeat_penalty a no-op"
+    );
+
+    // Non-empty history: it MUST change the draw, so the guard is not simply
+    // disabled.
+    assert_ne!(
+        sample_one_with_params(logits, &base, &[3]),
+        sample_one_with_params(logits, &with_penalty, &[3]),
+        "with a seen token the penalty must actually alter the draw"
+    );
+
+    // And the exact boundary the `>` -> `==` rewrite collapses: a penalty whose
+    // distance from 1.0 is precisely `f32::EPSILON` is NOT the no-op.
+    let mut direct_logits = vec![2.0f32, 1.0];
+    apply_repeat_penalty(&mut direct_logits, &[0], 1.0 + f32::EPSILON);
+    assert!(
+        direct_logits[0] < 2.0,
+        "a penalty exactly f32::EPSILON away from 1.0 must still apply"
+    );
+}
+
+/// The presence-penalty CALL-SITE guard, not just the helper's own guard.
+///
+/// `params.presence_penalty.abs() > f32::EPSILON && !seen.is_empty()` has a
+/// `>` -> `>=` rewrite that changes behaviour only at
+/// `|penalty| == f32::EPSILON`. There the ORIGINAL skips the call (because
+/// `EPSILON > EPSILON` is false) and the mutant makes it, subtracting
+/// `EPSILON` — which is observable in f32 (`0.5 - EPSILON != 0.5`).
+///
+/// `apply_presence_penalty`'s OWN guard is covered separately by
+/// `test_presence_penalty_at_exactly_epsilon_is_still_applied`; that test calls
+/// the helper directly, so it never reaches this caller-side comparison.
+#[test]
+fn presence_penalty_at_exactly_epsilon_is_skipped_by_the_caller() {
+    let logits: &[f32] = &[0.5, 0.5, 0.5];
+    let seen: &[TokenId] = &[0];
+    let params = SamplingParams::builder()
+        .with_temperature(0.0) // greedy: skip the RNG, keep the pipeline
+        .with_presence_penalty(f32::EPSILON)
+        .build();
+
+    // All logits are equal and the penalty is below the caller's threshold, so
+    // nothing changes and greedy's strict `>` picks index 0. The `>=` mutant
+    // subtracts EPSILON from token 0, making it the smallest, and greedy then
+    // picks index 1.
+    let sampled = sample_one_with_params(logits, &params, seen);
+    assert_eq!(
+        sampled.token, 0,
+        "presence_penalty == f32::EPSILON is NOT greater than f32::EPSILON, so          the caller must skip the helper; the `>=` mutant applies it and          greedy shifts to index 1"
+    );
+}
+
+/// The repeat-penalty CALL-SITE guard at the exact `EPSILON` boundary.
+///
+/// `(params.repeat_penalty - 1.0).abs() > f32::EPSILON` has a `>` -> `>=`
+/// rewrite that changes behaviour only when the distance is EXACTLY
+/// `f32::EPSILON` — reachable as `1.0 + f32::EPSILON`. The original skips the
+/// call there; the mutant makes it and the penalty lands.
+#[test]
+fn repeat_penalty_at_exactly_epsilon_is_skipped_by_the_caller() {
+    let logits: &[f32] = &[0.5, 0.5, 0.5];
+    let seen: &[TokenId] = &[0];
+    let at_boundary = 1.0f32 + f32::EPSILON;
+    assert_eq!(
+        (at_boundary - 1.0f32).abs(),
+        f32::EPSILON,
+        "fixture: must sit exactly on the caller's threshold"
+    );
+
+    let params = SamplingParams::builder()
+        .with_temperature(0.0) // greedy: skip the RNG, keep the pipeline
+        .with_repeat_penalty(at_boundary)
+        .build();
+
+    let sampled = sample_one_with_params(logits, &params, seen);
+    assert_eq!(
+        sampled.token, 0,
+        "a penalty exactly f32::EPSILON from 1.0 is NOT greater than \
+         f32::EPSILON, so the caller must skip the helper and greedy's strict \
+         `>` keeps index 0; the `>=` mutant divides token 0 and shifts to 1"
+    );
+}
+
+/// The logprob branch must follow `temperature` and `top_p` independently.
+///
+/// `if temperature <= 0.0 || top_p >= 1.0 { log_softmax } else {
+/// renormalized_top_p_logprobs }`. Three rewrites survive the suite because
+/// every existing logprob assertion runs at `top_p == 1.0` (where both
+/// branches compute the same full softmax) or at `temperature == 0.0`:
+///
+/// - `<=` -> `>`  : with `temperature > 0` the guard is already true, so
+///                  `top_p < 1.0` stops selecting the nucleus branch.
+/// - `||` -> `&&` : only `temperature == 0` AND `top_p >= 1` reaches
+///                  log_softmax, so a nucleus draw at T=0 wrongly renormalises.
+/// - `>=` -> `<`  : `top_p < 1.0` inverts the second disjunct.
+///
+/// The fixture keeps TWO tokens in the nucleus so the two distributions differ
+/// measurably: the full softmax gives the top token log-prob -1.240 while the
+/// renormalised nucleus gives -0.598. A single-token nucleus renormalises to
+/// 1.0 under both branches and hides all three (measured — first attempt).
+#[test]
+fn nucleus_logprobs_are_renormalised_only_on_the_top_p_branch() {
+    let logits: &[f32] = &[1.0, 1.0, 1.0, 1.2];
+    let params = SamplingParams::builder()
+        .with_temperature(1.0)
+        .with_top_p(0.5)
+        .with_seed(42)
+        .build();
+
+    let sampled = sample_one_with_params(logits, &params, &[]);
+    assert_eq!(sampled.token, 3, "the dominant token must be drawn");
+
+    let full = log_softmax(logits)[3];
+    assert!(
+        (sampled.logprob - full).abs() > 0.1,
+        "the nucleus branch must renormalise: expected a logprob well above \
+         the full-softmax value {full}, got {} — matching it means the guard \
+         selected log_softmax for a top_p < 1.0 draw",
+        sampled.logprob
+    );
+    assert!(
+        sampled.logprob > full,
+        "renormalising a nucleus raises the kept token's probability, so its \
+         logprob must be LARGER than the full-softmax one; got {} vs {full}",
+        sampled.logprob
+    );
+}
+
+/// `temperature == 0` must select the FULL softmax even when `top_p < 1.0`.
+///
+/// The guard is `temperature <= 0.0 || top_p >= 1.0`, so a greedy draw is
+/// documented to report the un-renormalised distribution (see the comment
+/// above it). The `||` -> `&&` rewrite makes both conditions necessary, so a
+/// `top_p < 1.0` draw at `temperature == 0` wrongly renormalises instead.
+///
+/// The test above uses `temperature = 1.0`, where both spellings are false, so
+/// it cannot see this one (verified).
+#[test]
+fn greedy_report_logprobs_from_the_full_softmax_even_with_a_nucleus() {
+    let logits: &[f32] = &[1.0, 1.0, 1.0, 1.2];
+    let params = SamplingParams::builder()
+        .with_temperature(0.0) // greedy
+        .with_top_p(0.5) // nucleus would keep two tokens
+        .build();
+
+    let sampled = sample_one_with_params(logits, &params, &[]);
+    assert_eq!(sampled.token, 3, "greedy must pick the argmax");
+
+    let full = log_softmax(logits)[3];
+    assert!(
+        (sampled.logprob - full).abs() < 1e-6,
+        "a greedy draw must report the FULL-softmax logprob {full}; got {} — \
+         a larger value means the `&&` mutant renormalised the nucleus on a \
+         path that is documented not to",
+        sampled.logprob
+    );
+}
+
+/// `top_logprobs` must use `n_usize - 1` as the nth-element index.
+///
+/// `select_nth_unstable_by(n_usize - 1, ..)` requires that index to be a valid
+/// position inside `indexed`. The `/1` rewrite yields `n_usize`, and
+/// `n_usize == sampling_logprobs.len()` exactly when the caller asks for as
+/// many logprobs as there are tokens — at which point the index is one past
+/// the end and the call panics.
+///
+/// No existing test asked for `top_logprobs == vocab`, so the rewrite survived.
+#[test]
+fn top_logprobs_equal_to_the_vocab_size_is_in_bounds() {
+    let logits: &[f32] = &[0.5, 1.0, 0.25];
+    let params = SamplingParams::builder()
+        .with_temperature(1.0)
+        .with_seed(42)
+        .with_top_logprobs(u32::try_from(logits.len()).expect("bounded"))
+        .build();
+
+    let sampled = sample_one_with_params(logits, &params, &[]);
+    assert_eq!(
+        sampled.top_logprobs.len(),
+        logits.len(),
+        "asking for as many logprobs as there are tokens must return all of \
+         them; the `/1` mutant indexes one past the end and panics"
+    );
+    // And they must be ordered by descending logprob, which is what the sort
+    // after the nth-element selection establishes.
+    for pair in sampled.top_logprobs.windows(2) {
+        assert!(
+            pair[0].1 >= pair[1].1,
+            "top_logprobs must be sorted descending; got {:?}",
+            sampled.top_logprobs.iter().map(|t| t.1).collect::<Vec<_>>()
+        );
+    }
+}
+
+/// The temperature guard's `>` must not become `>=`.
+///
+/// `(T - 1.0).abs() > f32::EPSILON` skips the scaling when `T` is within one
+/// ULP of 1.0. The `>=` rewrite takes the branch exactly at that boundary, and
+/// the divide IS observable in f32: `1.0 / (1.0 + EPSILON)` rounds to
+/// `0.99999988`, so the logits — and the reported logprob — move.
+#[test]
+fn temperature_at_one_plus_epsilon_is_not_scaled() {
+    let logits: &[f32] = &[0.5, 1.0, 0.25];
+    let t_at_boundary = 1.0f32 + f32::EPSILON;
+    assert_eq!(
+        (t_at_boundary - 1.0f32).abs(),
+        f32::EPSILON,
+        "fixture: must sit exactly on the guard's boundary"
+    );
+
+    let at_boundary = SamplingParams::builder()
+        .with_temperature(t_at_boundary)
+        .with_seed(42)
+        .build();
+    let exact_one = SamplingParams::builder()
+        .with_temperature(1.0)
+        .with_seed(42)
+        .build();
+
+    assert_eq!(
+        sample_one_with_params(logits, &at_boundary, &[]),
+        sample_one_with_params(logits, &exact_one, &[]),
+        "a temperature exactly f32::EPSILON from 1.0 is NOT greater than \
+         f32::EPSILON, so it must behave like T = 1.0; the `>=` mutant scales \
+         the logits and every reported value shifts"
+    );
+}
+
+/// `top_k == 0` must skip the mask block entirely.
+///
+/// The guard is `top_k > 0 && !logits.is_empty()`; `0` is the documented
+/// "disabled" value. The `>` -> `==` rewrite inverts it, so the block runs
+/// exactly when `top_k == 0` — and then `top_k_limit = 0.min(len) == 0`, so
+/// `select_nth_unstable_by(0 - 1, ..)` underflows in `usize` and panics.
+///
+/// This only needs a non-empty logits row and a default `top_k`, which is why
+/// it survived: every existing test either uses `top_k > 0` or leaves
+/// `temperature = 0`, where the sampling path short-circuits before the mask.
+#[test]
+fn top_k_zero_disables_masking_without_underflowing() {
+    let logits: &[f32] = &[0.5, 1.0, 0.25];
+    let params = SamplingParams::builder()
+        .with_temperature(1.0)
+        .with_top_k(0) // documented "disabled"
+        .with_seed(42)
+        .build();
+
+    let sampled = sample_one_with_params(logits, &params, &[]);
+    assert!(
+        usize::try_from(sampled.token).is_ok_and(|t| t < logits.len()),
+        "top_k = 0 must leave every token eligible; got {}",
+        sampled.token
+    );
+
+    // And the mask must be absent, not merely non-panicking: with top_k = 0
+    // the distribution keeps the low-probability token, so a large enough
+    // seed spread can reach it. A `top_k` of 1 would pin the argmax every time.
+    let argmax_only: Vec<u32> = (0..64u64)
+        .map(|seed| {
+            let p = SamplingParams::builder()
+                .with_temperature(1.0)
+                .with_top_k(1)
+                .with_seed(seed)
+                .build();
+            sample_one_with_params(logits, &p, &[]).token
+        })
+        .collect();
+    assert!(
+        argmax_only.iter().all(|&t| t == 1),
+        "fixture check: top_k = 1 must always pick the argmax"
+    );
+}

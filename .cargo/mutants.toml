@@ -276,5 +276,51 @@ exclude_re = [
   # contract rather than a case the guard is meant to distinguish. The
   # `-` -> `/` sibling on this same expression is NOT equivalent and IS
   # covered — see `test_repeat_penalty_at_zero_is_not_treated_as_the_no_op`.
+  # `sample_one_with_params`'s call-site guard for the same helper,
+  # `(repeat_penalty - 1.0).abs() > EPSILON && !seen.is_empty()`.
+  #
+  # `-` -> `+`: the two spellings disagree at `penalty == 1.0` (the DEFAULT,
+  # where the original skips the call and the mutant makes it) and near
+  # `penalty == -1.0`. At 1.0 the call is harmless because
+  # `apply_repeat_penalty` opens with its own `|penalty - 1| < EPSILON` return;
+  # near -1.0 the input is outside the documented contract ("1.0 disables",
+  # no meaning for negatives), exactly as for `672:17`. Measured: whole
+  # sampling suite, default and all-features, passes with the mutant.
+  #
+  # `&&` -> `||`: with an empty `seen` the guard no longer short-circuits, but
+  # `apply_repeat_penalty` returns immediately on `seen_tokens.is_empty()`, so
+  # the call is a no-op. Same measurement.
+  'sampling\.rs:505:31: replace - with \+',
+  'sampling\.rs:505:59: replace && with \|\|',
+
+  # The presence-penalty call-site guard's `&&` -> `||`. Same shape as
+  # `505:59`: dropping the `!seen.is_empty()` term makes the call happen with
+  # an empty history, and `apply_presence_penalty` returns immediately on
+  # `seen_tokens.is_empty()`. Measured against the whole sampling suite.
+  'sampling\.rs:509:53: replace && with \|\|',
+
+  # `apply_repeat_penalty`'s own guard, `(penalty - 1.0).abs() < EPSILON`,
+  # relaxed from `-` to `+`. The spellings disagree only near `penalty == -1.0`,
+  # and `repeat_penalty` is documented as "1.0 disables" with no meaning
+  # assigned to negatives (the OpenAI path floors it at 1e-3). Same contract-
+  # boundary reasoning as the call-site sibling `505:31`, which is also
+  # excluded. The `-` -> `/` rewrite on THIS expression is NOT equivalent and
+  # IS covered by `test_repeat_penalty_at_zero_is_not_treated_as_the_no_op`.
   'sampling\.rs:672:17: replace - with \+',
+
+  # The temperature-scaling guard, `T > 0 && (T - 1.0).abs() > EPSILON`.
+  # Both rewrites of the subtraction diverge ONLY at `T == 1.0`, where the
+  # guard's purpose is to skip a no-op divide: the mutant takes the branch and
+  # computes `logit / 1.0`, the identity. At every other T the two spellings
+  # agree and the divide happens either way. `T == 0` is caught by the first
+  # conjunct regardless. Measured against the whole sampling suite.
+  'sampling\.rs:517:56: replace - with /',
+  'sampling\.rs:517:56: replace - with \+',
+
+  # `top_logprobs`' match arm, `Some(n) if n > 0`. Dropping the guard (or
+  # relaxing it to `>= 0`) lets `n == 0` in, and the body's very next statement
+  # is `if n_usize == 0 { Vec::new() }` — the same empty `top_logprobs` the
+  # `None` path produces. Measured against the whole sampling suite.
+  'sampling\.rs:597:20: replace match guard n > 0 with true',
+  'sampling\.rs:597:22: replace > with >=',
 ]
