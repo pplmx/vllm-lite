@@ -573,7 +573,7 @@ vllm-lite/
 │   │   ├── components/     # 共享组件层 (attention, mlp, norm, positional, ssm)
 │   │   ├── loader/         # ModelLoader、format detection
 │   │   ├── paged_tensor/   # 物理 KV cache (tensor_store, quantization)
-│   │   ├── quantize/       # GGUF Q4_K_M + StorageTensor
+│   │   ├── quantize/       # StorageTensor + GGUF 格式类型（解析器延后，ADR-009）
 │   │   ├── causal_lm/      # CausalLM head + block wrapper + hybrid dispatcher
 │   │   ├── llama/          # Llama 架构
 │   │   ├── mistral/        # Mistral 架构
@@ -611,16 +611,16 @@ vllm-lite/
 
 ### Feature Flags
 
-| Feature         | Crate                        | 描述                                                                         |
-| --------------- | ---------------------------- | ---------------------------------------------------------------------------- |
-| `cuda-graph`    | core, server                 | CUDA Graph 捕获/回放（经 `CudaGraphExecutor` trait）                         |
-| `cuda`          | model, testing               | Candle CUDA 支持                                                             |
-| `gguf`          | model                        | GGUF 模型加载                                                                |
-| `multi-node`    | core, model, server, testing | 启用 `vllm-dist`（分布式 KV + gRPC）                                         |
-| `full`          | model                        | `cuda` + `gguf`                                                              |
-| `candle`        | traits                       | 启用 Candle 核心类型                                                         |
-| `kernels`       | traits                       | 启用 kernel trait 定义                                                       |
-| `opentelemetry` | core, server                 | OTLP 指标 + 追踪导出（`--otlp-endpoint` / `observability` YAML，见 ADR-021） |
+| Feature         | Crate                        | 描述                                                                               |
+| --------------- | ---------------------------- | ---------------------------------------------------------------------------------- |
+| `cuda-graph`    | core, server                 | CUDA Graph 捕获/回放（经 `CudaGraphExecutor` trait）                               |
+| `cuda`          | model, testing               | Candle CUDA 支持                                                                   |
+| `gguf`          | model                        | 仅 GGUF **格式识别**——Q4_K_M 解析器延后（ADR-009），识别后会明确报错而非静默空权重 |
+| `multi-node`    | core, model, server, testing | 启用 `vllm-dist`（分布式 KV + gRPC）                                               |
+| `full`          | model                        | `cuda` + `gguf`                                                                    |
+| `candle`        | traits                       | 启用 Candle 核心类型                                                               |
+| `kernels`       | traits                       | 启用 kernel trait 定义                                                             |
+| `opentelemetry` | core, server                 | OTLP 指标 + 追踪导出（`--otlp-endpoint` / `observability` YAML，见 ADR-021）       |
 
 Note: Tokenizer (`tiktoken`, `tokenizers`) 始终启用。`vllm-dist` 非 default-member，需 `--features multi-node` 构建。
 
