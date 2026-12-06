@@ -59,6 +59,12 @@ FEATURES = {
 # by module path.
 FEATURE_GATED_PATHS = {
     "crates/core/src/metrics/exporter/otlp.rs": ["--features", "opentelemetry"],
+    # `MemoryManager`'s distributed-KV methods and their tests are
+    # `#[cfg(feature = "multi-node")]` INSIDE `memory/mod.rs`, so the file is
+    # always listed but 20 of its tests are not compiled by default. Measured:
+    # default features 96 caught / 16 missed, `--features multi-node` 109
+    # caught / 0 missed on the same 117 mutants.
+    "crates/core/src/scheduler/memory/mod.rs": ["--features", "multi-node"],
 }
 
 
@@ -128,7 +134,14 @@ def main() -> int:
                         # `--no-config`: without it the exclusions under test are
                         # already applied, so every pattern would look STALE.
                         "--no-config",
-                        *FEATURES.get(basename, []),
+                        # Path-keyed flags win: `FEATURES` is keyed by
+                        # basename, so a file reached through a gated
+                        # submodule (`scheduler/memory/mod.rs`, one of many
+                        # `mod.rs`) cannot be expressed there without
+                        # applying the flag to every unrelated `mod.rs`.
+                        *FEATURE_GATED_PATHS.get(
+                            source.as_posix(), FEATURES.get(basename, [])
+                        ),
                     ],
                     capture_output=True,
                     text=True,
