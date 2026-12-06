@@ -106,7 +106,7 @@ async fn metrics_endpoint_returns_promptly_when_engine_unresponsive() {
 }
 
 /// `/health/details` status must reflect the real
-/// HealthChecker readiness — a draining pod (`mark_not_ready` via the
+/// `HealthChecker` readiness — a draining pod (`mark_not_ready` via the
 /// SIGTERM/shutdown path) must NOT keep reporting `"status":"ok"` while
 /// `/health/ready` returns 503. Pre-fix `status` was hardcoded `"ok"`.
 #[tokio::test]

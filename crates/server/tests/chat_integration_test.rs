@@ -1035,7 +1035,7 @@ async fn test_chat_non_streaming_finish_reason_propagation() {
 }
 
 /// API-01 (technical due diligence §5.1): `n > MAX_N` is rejected
-/// with 400 invalid_request_error. P39 narrows the rejection to
+/// with 400 `invalid_request_error`. P39 narrows the rejection to
 /// `n > 8` (the scheduler-safe cap); `n = 2..=8` is honored
 /// end-to-end on the wire.
 #[tokio::test]
@@ -2327,8 +2327,8 @@ async fn test_chat_streaming_with_seed_field_accepted_by_handler() {
 
 /// `frequency_penalty = 1.0` on the JSON request must land as
 /// `sampling_params.repeat_penalty = 2.0` on the engine side. Pins the
-/// v0.3 wire-through contract: non-negative frequency_penalty is
-/// honored end-to-end via the existing repeat_penalty slot.
+/// v0.3 wire-through contract: non-negative `frequency_penalty` is
+/// honored end-to-end via the existing `repeat_penalty` slot.
 #[tokio::test]
 async fn test_chat_forwards_frequency_penalty_to_engine() {
     let (state, _handle, captured) = state_with_capturing_engine();
@@ -2799,7 +2799,7 @@ async fn test_chat_frequency_penalty_out_of_range_returns_400() {
 }
 
 /// Out-of-range `presence_penalty` must also be rejected with `400`.
-/// Parallel to the frequency_penalty range check.
+/// Parallel to the `frequency_penalty` range check.
 #[tokio::test]
 async fn test_chat_presence_penalty_out_of_range_returns_400() {
     let (state, _handle, _captured) = state_with_capturing_engine();
@@ -8775,7 +8775,7 @@ fn split_char_tokenizer() -> vllm_model::tokenizer::Tokenizer {
 
 /// regression: on the n > 1 chat stream, the LAST-finishing
 /// candidate had its held-back partial UTF-8 bytes flushed into `tail` at
-/// its own `Finished` event, but the consolidated all_done chunk then
+/// its own `Finished` event, but the consolidated `all_done` chunk then
 /// RE-flushed every candidate — `StreamingDecoder::flush` clears pending,
 /// so that candidate's tail came back "" and was dropped (defeating
 /// 's guarantee exactly at stream end). Each candidate generates

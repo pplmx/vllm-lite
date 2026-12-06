@@ -1,0 +1,39 @@
+# clippy configuration (read by `cargo clippy`, not by Cargo itself).
+#
+# `doc_markdown` flags any CamelCase or snake-ish word in a doc comment that is
+# not wrapped in backticks. That is right for code identifiers and wrong for
+# product names and units: it wanted `OpenAI` -> `` `OpenAI` `` and
+# `MiB` -> `` `MiB` `` dozens of times, which would render a brand name and a
+# unit as monospace code symbols.
+#
+# `doc-valid-idents` is clippy's mechanism for exactly this: listed words are
+# accepted as written. Everything NOT listed keeps being checked, so a real
+# identifier in prose (`record_latency`, `MAX_OBSERVERS`, ...) is still
+# flagged — a whole-file `#![allow(clippy::doc_markdown)]` would lose that,
+# which is why several test files had to fall back to it.
+#
+# NOTE: changing this file does not invalidate clippy's cache. A stale run can
+# keep reporting the words you just added; `cargo clean -p <crate>` before
+# concluding the entry had no effect.
+doc-valid-idents = [
+    # products and projects
+    "OpenAI",
+    "OpenTelemetry",
+    "vLLM",
+    # hardware / library terms that appear in prose
+    "GPU",
+    "CUDA",
+    "NCCL",
+    "LoRA",
+    "Safetensors",
+    "Tokenizers",
+    # identifiers that are already the canonical spelling
+    "NaN",
+    "SplitMix64",
+    # units
+    "KiB",
+    "MiB",
+    "GiB",
+    # English gerund written in CamelCase by the surrounding prose
+    "OOMing",
+]

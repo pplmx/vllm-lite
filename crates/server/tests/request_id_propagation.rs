@@ -242,7 +242,7 @@ async fn chat_handler_forwards_minted_request_id_when_client_omits_header() {
     );
 }
 
-/// `/v1/completions` must also forward the request_id. Mirrors
+/// `/v1/completions` must also forward the `request_id`. Mirrors
 /// the chat tests; the field was added at the same time as the
 /// chat forwarding fix.
 #[tokio::test]

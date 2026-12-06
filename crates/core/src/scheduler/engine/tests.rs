@@ -1281,7 +1281,7 @@ fn prefix_cache_hit_rate_is_the_ratio_of_hits_to_requests() {
 }
 
 /// `set_policy` must replace the policy, and `register_observer` must report
-/// the MAX_OBSERVERS limit rather than absorbing every registration.
+/// the `MAX_OBSERVERS` limit rather than absorbing every registration.
 ///
 /// `cargo mutants` emptied `set_policy` and replaced `register_observer` with
 /// `Ok(())`, both surviving. A silently-ignored policy change means a caller

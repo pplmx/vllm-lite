@@ -111,22 +111,29 @@ must_use_candidate = "deny"            # 490 -> 0 (cleaned in E-1)
 return_self_not_must_use = "deny"      # 109 -> 0 (7 builder methods tagged)
 missing_const_for_fn = "deny"          # 341 -> 0 (tonic-generated allow'd in grpc.rs)
 
-# warn tier: pedantic/nursery. Measured 2026-12-06:
-#   cargo clippy --all-targets --workspace --all-features            -> 90
-#   ... -- -W clippy::pedantic -W clippy::nursery                    -> 232
+# warn tier: pedantic/nursery. Measured 2026-12-06, AFTER the cleanup below:
+#   cargo clippy --all-targets --workspace --all-features            -> 42
+#   ... -- -W clippy::pedantic -W clippy::nursery                    -> 184
 #
-# Those are two DIFFERENT numbers and only the first is the backlog. The
-# `-W` flags on the command line override the allow tier below, so the 232
-# re-enables lints this file deliberately silences (142 of them are casting
-# lints plus too_many_lines). Quoting 232 as "warnings remaining" — which this
-# comment used to do — overstates the work by more than double.
+# Those are two DIFFERENT numbers and only the first is the backlog. The `-W`
+# flags override the allow tier below, so the second re-counts lints this file
+# deliberately silences (casting lints, too_many_lines, similar_names).
 #
-# The real 90, by lint:
-#   39  doc backticks          8  float_cmp (tests: exact compare IS the test)
-#    5  collapsing `if`        4  items_after_statements
-#                              34  long tail, no lint above 4
-# Wholesale deny is still deferred, but the reason is now the long tail: there
-# is no single mechanical fix that clears even a third of it.
+# What the 42 is:
+#    8  float_cmp        — all in sampling assertions, where an exact compare
+#                          IS the assertion; fixing them would weaken tests
+#    4  items_after_statements   4  unnecessary parentheses (closure bodies)
+#    3  collection_is_never_read — deliberate channel-sender holders in test
+#                                  engines that keep a channel open
+#    2 each: redundant clone (an injected provider handle whose clone the
+#            surrounding comment explains), needless for_each, length
+#            comparison to one, overindented doc list items
+#   11  singletons
+#
+# `doc_markdown` used to be the largest single contributor (39). Those are
+# gone: 32 were product names and units, now declared in `clippy.toml` via
+# `doc-valid-idents`, and 7 were real identifiers that now carry backticks.
+# See that file for why the allow-list beats a blanket `#![allow]` here.
 pedantic = { level = "warn", priority = -1 }
 nursery = { level = "warn", priority = -1 }
 

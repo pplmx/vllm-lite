@@ -128,7 +128,7 @@ fn test_capture_graph_increases_graph_count() {
 /// cached without recording any kernels, so every graph
 /// `capture_all_graphs` builds is EMPTY — replaying it must surface
 /// `GraphExecutionFailed` so `Engine::step_with_graph` falls back to the
-/// eager forward (graph_step.rs) instead of silently feeding token-0 to
+/// eager forward (`graph_step.rs`) instead of silently feeding token-0 to
 /// `process_output`.
 #[test]
 fn test_execute_captured_empty_graph_errors_not_placeholder() {

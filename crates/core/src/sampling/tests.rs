@@ -2699,7 +2699,7 @@ fn repeat_penalty_at_exactly_epsilon_is_skipped_by_the_caller() {
 /// - `<=` -> `>`  : with `temperature > 0` the guard is already true, so
 ///                  `top_p < 1.0` stops selecting the nucleus branch.
 /// - `||` -> `&&` : only `temperature == 0` AND `top_p >= 1` reaches
-///                  log_softmax, so a nucleus draw at T=0 wrongly renormalises.
+///                  `log_softmax`, so a nucleus draw at T=0 wrongly renormalises.
 /// - `>=` -> `<`  : `top_p < 1.0` inverts the second disjunct.
 ///
 /// The fixture keeps TWO tokens in the nucleus so the two distributions differ

@@ -1212,7 +1212,7 @@ mod tests {
     }
 
     /// the latency gauges measure one engine scheduler step
-    /// (record_latency fires once per step), NOT end-to-end request
+    /// (`record_latency` fires once per step), NOT end-to-end request
     /// latency / TTFT — pin the honest HELP text so the label can't
     /// regress to the misleading "inference/request latency".
     #[tokio::test]
