@@ -316,7 +316,7 @@ entries were verified unchanged against their floors:
 
 | Matrix entry           | Features |   Score | Floor | Verdict |
 | ---------------------- | -------- | ------: | ----: | ------- |
-| `sampling.rs`          | default  |  92.24% |    40 | pass    |
+| `sampling.rs`          | default  | 100.00% |    40 | pass    |
 | `scheduler/policy`     | default  | 100.00% |    95 | pass    |
 | `engine/cuda_graph.rs` | all      |  66.67% |    60 | pass    |
 | `engine/spec_dispatch` | default  | 100.00% |    75 | pass    |
@@ -324,23 +324,27 @@ entries were verified unchanged against their floors:
 Re-measured 2026-12-06 with the runner the workflow actually uses. Every entry
 still clears its floor, and **all four report `timeout=0`** — the `nextest`
 runner plus the 120s budget turned the hang class below into ordinary verdicts,
-so the conservative score no longer carries that penalty. `sampling.rs` moves
-83.26% -> 92.24% (17 survivors on 226 mutants). Every step was a test that
-should have existed:
+so the conservative score no longer carries that penalty.
 
-- five killed once it turned out they were NOT random at all —
-  `temperature_sample` / `top_p_sample` / `top_k_sample` take an explicit
-  `random_threshold` (see "Deterministic helpers, not RNG" below);
-- two surfaced when a bad exclusion was removed (see "Exclusions are per
-  mutant, not per line");
-- five more in `apply_*` helpers, including two `idx < logits.len()` bounds
-  that the `< -> <=` relaxation sends one past the end.
+`sampling.rs` went 83.26% -> **100.00%** (212 caught, 0 missed, 7 unviable on
+219 mutants). Every step was a test that should have existed, and each one was
+previously explained away:
 
-The 17 that remain are the RNG-sensitive set described under "Unstable
-verdicts", and this is now checkable rather than assumed: after the fixes every
-survivor is in `sample_one_with_params`, the only function in the file that
-draws from the RNG. If a future scan reports one in an `apply_*` helper or a
-`*_sample` with a `random_threshold` parameter, it is a test gap.
+| Claim that was wrong                                       | What it was hiding                                                                                                                                                 |
+| ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| "the survivors are RNG noise"                              | `temperature_sample` / `top_p_sample` / `top_k_sample` take the draw as a `random_threshold` argument — fully deterministic (see "Deterministic helpers, not RNG") |
+| "the exclusions are verified"                              | two exclusion patterns named the wrong REWRITE at the right line, hiding live mutants (see "Exclusions are per mutant, not per line")                              |
+| "`apply_*` helpers are RNG-dependent"                      | they are pure functions; `idx < logits.len()` relaxed to `<=` writes one past the end                                                                              |
+| "`sample_one_with_params` cannot be tested without an RNG" | `SamplingParams::seed` routes to `random_f32_seeded(seed, step)`, so the whole function is deterministic once a seed is set                                        |
+
+The last row matters most: it is what made the pipeline guards testable at all
+(`top_k == 0` underflowing on `select_nth_unstable_by(0usize - 1)`,
+`top_logprobs == vocab_size` indexing past the end, the nucleus-vs-full-softmax
+branch picking the wrong distribution). Those are production defects, not
+coverage debt.
+
+The remaining 7 are unviable (they do not compile), so no survivor is
+unexplained. A future scan reporting one means a test gap, not a known class.
 
 The feature value is matched with a `case`, so a typo exits 2 instead of
 silently running the default-feature scan — which would reproduce the bug while
