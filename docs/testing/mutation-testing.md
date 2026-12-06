@@ -187,23 +187,23 @@ nextest runner); see
 [`mutation-scheduler-baseline.md`](./mutation-scheduler-baseline.md) for why
 its `Total` differs from the older 591.
 
-| Module               | Mutants | Caught |  Missed | Timeout | Unviable |
-| -------------------- | ------: | -----: | ------: | ------: | -------: |
-| `scheduler/**`       |     590 |    521 |      3* |       4 |       62 |
-| `engine/**`          |     228 |    190 |      5† |       0 |       33 |
-| `speculative/**`     |     218 |    157 |       0 |       0 |       61 |
-| `metrics/**`         |     228 |    220 | 18 -> 0 |       0 |        8 |
-| `ha/**`              |      28 |     26 |       0 |       1 |        1 |
-| `circuit_breaker/**` |      32 |     19 |       0 |       0 |       13 |
-| `error/**`           |      12 |      1 |       0 |       0 |       11 |
-| `routing/**`         |      29 |     29 | 12 -> 0 |       0 |        0 |
-| `tracing_init.rs`    |       7 |      4 |  4 -> 0 |       0 |        3 |
-| `traits/**`          |      77 |     59 | 40 -> 0 |       0 |       18 |
+| Module               | Mutants | Caught | Missed | Timeout | Unviable |
+| -------------------- | ------: | -----: | -----: | ------: | -------: |
+| `scheduler/**`       |     590 |    524 |     0* |       4 |       62 |
+| `engine/**`          |     228 |    190 |     5† |       0 |       33 |
+| `speculative/**`     |     218 |    157 |      0 |       0 |       61 |
+| `metrics/**`         |     228 |    220 |      0 |       0 |        8 |
+| `ha/**`              |      28 |     26 |      0 |       1 |        1 |
+| `circuit_breaker/**` |      32 |     19 |      0 |       0 |       13 |
+| `error/**`           |      12 |      1 |      0 |       0 |       11 |
+| `routing/**`         |      29 |     29 |      0 |       0 |        0 |
+| `tracing_init.rs`    |       7 |      4 |      0 |       0 |        3 |
+| `traits/**`          |      77 |     59 |      0 |       0 |       18 |
 
-\* the `scheduler/**` row has since been re-scanned: `scheduler/engine/**`
-alone is 234 caught / 0 missed / 2 timeout on 253 mutants (see
-[`mutation-scheduler-baseline.md`](./mutation-scheduler-baseline.md)). Its four
-timeouts are mutations that make a loop non-terminating
+\* the whole `scheduler/**` module has since been re-scanned with nextest +
+multi-node: **524 caught / 0 missed / 62 unviable / 4 timeout** on 590 mutants,
+99.24%. The three survivors this row used to list are gone. Its four timeouts
+are mutations that make a loop non-terminating
 (`seq_id_is_taken -> true`, `allocate -> Some(vec![])`, a counter that starts
 at 0 multiplied by itself) — deadlocks the suite does detect, but expresses as
 a hang rather than a failure. `cargo-mutants` marks the whole run TIMEOUT when
