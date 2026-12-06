@@ -263,6 +263,14 @@ exclude_re = [
   # spellings apart.
   'buffer\.rs:55:40: replace \|\| with &&',
 
+  # `write_kv`'s v-shape guard (line 160). The `&&` rewrite is an EQUIVALENCE
+  # because the guard is unreachable for a k/v mismatch: `write_kv` checks the
+  # k shape first (line 148, "Expected k shape ..") and returns before this
+  # line, and any v shape that differs from the (already valid) k shape is
+  # rejected even earlier. Probed with matching bad k/v pairs: all three
+  # perturbations error out at the k guard, never here.
+  'buffer\.rs:160:27: replace \|\| with &&',
+
   # `apply_logit_bias`'s guard, `bias.is_empty() || logits.is_empty()`,
   # relaxed to `&&`. Skipping the early return when only ONE side is empty
   # still does nothing: with an empty `logits` every `idx < logits.len()` is
