@@ -419,6 +419,35 @@ documented and enforced numbers could disagree.
 
 ## See also
 
+### A scan without the module's feature scores code that was never compiled
+
+`cargo mutants --list` parses the SOURCE, so it lists mutants for a file even
+when the build that runs the tests has the module `#[cfg]`-ed out. The mutants
+are real, the tests are not compiled, and every one reports MISSED.
+
+Measured on `tracing_init.rs`, which `lib.rs` gates behind
+`#[cfg(feature = "opentelemetry")]` (not a default feature):
+
+| Scan                       | Listed | Caught | Missed | Unviable |
+| -------------------------- | -----: | -----: | -----: | -------: |
+| default features           |      7 |      0 |  **7** |        0 |
+| `--features opentelemetry` |      7 |      4 |      0 |        3 |
+
+Both listings are identical, so nothing about the scan LOOKS different. Only
+the verdicts reveal that one of them never ran a single test of the module.
+
+This is the same trap as "`cfg` pairs need two scans" one level up: there the
+falsely-MISSED mutants came from the other arm of a file that was compiled; here
+they come from a file that was not compiled at all. The rule is the same — scan
+a module under a feature set that actually builds it — but the diagnosis is
+harder, because 7/7 MISSED looks like a total coverage failure rather than a
+configuration mistake.
+
+`check_mutant_exclusions.py` carries a `FEATURES` map for exactly this reason.
+Every file whose module is feature-gated must be listed there, or its
+exclusions are checked against phantom entries and report `ok` while verifying
+nothing.
+
 ### Exclusions are per mutant, not per line
 
 `.cargo/mutants.toml` patterns are matched against a mutant's full name, which

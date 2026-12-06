@@ -25,8 +25,17 @@ from pathlib import Path
 CONFIG = Path(".cargo/mutants.toml")
 
 # Feature flags each file needs for `cargo mutants --list` to see its mutants.
+#
+# A file whose module is `#[cfg(feature = "...")]`-gated in `lib.rs` still gets
+# parsed by `cargo mutants --list` (it scans the source), so the listing is
+# non-empty even when the build compiles the module OUT. An exclusion matching
+# one of those phantom entries therefore looks `ok` while verifying nothing:
+# measured on `tracing_init.rs`, the list is 7 mutants under default features
+# and the SAME 7 exist only when `opentelemetry` is on — where the module's 6
+# tests live. Without the flag the scan reports all 7 as MISSED.
 FEATURES = {
     "graph_step.rs": ["--features", "cuda-graph"],
+    "tracing_init.rs": ["--features", "opentelemetry"],
 }
 
 
