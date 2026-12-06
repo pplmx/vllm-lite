@@ -869,7 +869,7 @@ async fn spawn_chat_n_candidate(
         engine_tx: state.engine_tx.clone(),
         seq_id: std::sync::atomic::AtomicU64::new(0),
         fired: std::sync::atomic::AtomicBool::new(false),
-        request_id: correlation_id.to_string(),
+        request_id: correlation_id.clone(),
     };
 
     // REL-01: try_send surfaces saturation as 503 instead of blocking.

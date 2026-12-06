@@ -117,7 +117,7 @@ missing_const_for_fn = "deny"          # 341 -> 0 (tonic-generated allow'd in gr
 #
 # Those are two DIFFERENT numbers and only the first is the backlog. The
 # `-W` flags on the command line override the allow tier below, so the 232
-# re-enables lints this file deliberately silences (143 of them are casting
+# re-enables lints this file deliberately silences (142 of them are casting
 # lints plus too_many_lines). Quoting 232 as "warnings remaining" — which this
 # comment used to do — overstates the work by more than double.
 #

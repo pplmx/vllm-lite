@@ -160,12 +160,12 @@ impl Engine {
         // boundary case, recorded by `check_completion`) must not release
         // its withheld tail — those tokens ARE the stop sequence.
         let ended_on_stop = self.scheduler.stop_ended.remove(&seq_id);
-        if let Some(mut pending) = self.scheduler.pending_stream.remove(&seq_id) {
-            if !ended_on_stop {
-                for sampled in pending.drain(..) {
-                    if let Some(tx) = self.response_txs.get(&seq_id) {
-                        let _ = tx.try_send(sampled);
-                    }
+        if let Some(pending) = self.scheduler.pending_stream.remove(&seq_id)
+            && !ended_on_stop
+        {
+            for sampled in pending {
+                if let Some(tx) = self.response_txs.get(&seq_id) {
+                    let _ = tx.try_send(sampled);
                 }
             }
         }
