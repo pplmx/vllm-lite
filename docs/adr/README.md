@@ -19,6 +19,7 @@ decisions in vllm-lite.
 - [ADR-004](ADR-004-fp8-e4m3-kv-cache.md) — FP8 E4M3 KV cache
 - [ADR-009](ADR-009-fp8-quantizer-orphan-decision.md) — FP8 quantizer orphan decision
 - [ADR-010](ADR-010-cuda-graph-feature-gating.md) — CUDA Graph feature gating
+- [ADR-022](ADR-022-gguf-detection-without-parser.md) — GGUF detection without a parser
 
 ### Speculative Decoding
 

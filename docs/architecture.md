@@ -124,7 +124,7 @@ with it when a feature changes.
 | Flag         | Crate                | Description                                                                                                                                                                 |
 | ------------ | -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `cuda`       | model                | Candle CUDA backend                                                                                                                                                         |
-| `gguf`       | model                | GGUF **format detection** only — the Q4_K_M parser is deferred (ADR-009), so a `.gguf` checkpoint is identified and then rejected with an explicit "not yet loadable" error |
+| `gguf`       | model                | GGUF **format detection** only — the Q4_K_M parser is deferred (ADR-022), so a `.gguf` checkpoint is identified and then rejected with an explicit "not yet loadable" error |
 | `cuda-graph` | core, server         | CUDA Graph capture/replay                                                                                                                                                   |
 | `multi-node` | core, model, testing | Enable `vllm-dist`                                                                                                                                                          |
 | `full`       | model                | `cuda` + `gguf`                                                                                                                                                             |

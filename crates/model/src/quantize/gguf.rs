@@ -3,7 +3,7 @@
 //!
 //! This module is the on-disk-format adapter the model loader calls when a
 //! `.gguf` file is detected. **The GGUF parser and `Q4_K_M` dequantization
-//! are not yet implemented** (see ADR-009 and the v22.0 GGUF-01
+//! are not yet implemented** (see ADR-022 and the v22.0 GGUF-01
 //! deferred-items entry): `load_gguf_tensors` reports that clearly instead
 //! of returning an empty weight map, and `QuantizedTensor::dequantize_to_f32`
 //! is still a zero-filling placeholder.
@@ -28,7 +28,7 @@ pub(crate) fn is_gguf_file(path: &Path) -> bool {
 ///
 /// A full GGUF parser (`Q4_K_M`, `Q5_K`, `Q8_0` quantization types, tensor +
 /// metadata parsing, integration with `StorageTensor`) is future work; see
-/// the ADR-009 orphan-module decision and the v22.0 GGUF-01 deferred-items
+/// ADR-022 and the v22.0 GGUF-01 deferred-items
 /// entry.
 ///
 /// # Errors
@@ -43,7 +43,7 @@ pub(crate) fn load_gguf_tensors(
 ) -> Result<HashMap<String, StorageTensor>> {
     Err(candle_core::Error::msg(format!(
         "GGUF checkpoints are detected but not yet loadable in this build: \
-         the Q4_K_M/Q5_K/Q8_0 parser is deferred (ADR-009), so `{}` cannot be \
+         the Q4_K_M/Q5_K/Q8_0 parser is deferred (ADR-022), so `{}` cannot be \
          served. Convert the checkpoint to safetensors and load that instead.",
         path.display()
     )))

@@ -61,7 +61,7 @@ mod tests {
 
     /// A `.gguf` checkpoint must not load as an empty weight map.
     ///
-    /// GGUF parsing is deferred (ADR-009), so the loader has no weights to
+    /// GGUF parsing is deferred (ADR-022), so the loader has no weights to
     /// return. Reporting `Ok({})` made an unparsed checkpoint
     /// indistinguishable from a successfully loaded one, and the caller
     /// then served a model with no parameters. The refusal has to name the
