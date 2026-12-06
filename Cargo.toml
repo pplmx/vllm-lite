@@ -111,9 +111,19 @@ must_use_candidate = "deny"            # 490 -> 0 (cleaned in E-1)
 return_self_not_must_use = "deny"      # 109 -> 0 (7 builder methods tagged)
 missing_const_for_fn = "deny"          # 341 -> 0 (tonic-generated allow'd in grpc.rs)
 
-# warn tier: pedantic/nursery have ~500 warnings remaining after E-3
-# Wholesale deny deferred to a follow-up phase that adds per-file allows
-# for legitimate test patterns (float_cmp, unreadable_literal, etc.).
+# warn tier: pedantic/nursery. Measured 232 warnings on 2026-12-06
+# (`cargo clippy --all-targets --workspace --all-features -- -W
+# clippy::pedantic -W clippy::nursery`), down from ~500 when E-3 landed.
+# Breakdown, so the next reader can judge the remainder instead of the total:
+#   113  casting lints (allow tier already silences these by intent)
+#    39  doc-comment backticks
+#    10  similar_names (allow tier, tensor-math convention)
+#     8  float_cmp (all in tests, where exact comparison IS the assertion)
+#     5  collapsible_if
+#     4  items_after_statements
+#    53  everything else, no single lint above 4 occurrences
+# Wholesale deny is still deferred: denying today would need ~200 per-file
+# allows, which encodes the noise instead of removing it.
 pedantic = { level = "warn", priority = -1 }
 nursery = { level = "warn", priority = -1 }
 
