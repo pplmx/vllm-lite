@@ -560,3 +560,62 @@ fn test_write_kv_overwrite_preserves_other_tokens_in_block() -> Result<()> {
 
     Ok(())
 }
+
+/// `token_offset + num_tokens == max_possible_tokens` must be ACCEPTED.
+///
+/// The guard is `if token_offset + num_tokens > max_possible_tokens`, and the
+/// exactly-full case is the one write that must still succeed: it fills the
+/// last block to its final slot. `cargo mutants` relaxed that `>` to `>=` and
+/// to `==`, and both survived — every existing fixture either writes a single
+/// token (well short of the bound) or overruns it deliberately.
+#[test]
+fn test_write_kv_batch_accepts_an_exactly_full_remainder() -> Result<()> {
+    let device = Device::Cpu;
+    // 4 blocks of BLOCK_SIZE; `num_blocks()` is derived from the allocation.
+    let mut cache = PagedKvCache::new(1, 4, 16, 4, device.clone(), false)?;
+    let block_size = vllm_traits::BLOCK_SIZE;
+    let num_blocks = cache.num_blocks();
+    assert!(num_blocks > 1, "fixture: need more than one block");
+
+    // Start at the LAST block and write exactly what fits from there.
+    let last_block = num_blocks - 1;
+    let k = Tensor::randn(0.0f32, 1.0, (1, block_size, 4, 16), &device)?;
+    let v = Tensor::randn(0.0f32, 1.0, (1, block_size, 4, 16), &device)?;
+
+    cache.write_kv_batch(0, last_block, 0, &k, &v)?;
+
+    // The write landed: the final slot of the final block is readable.
+    let (k_out, _) = cache.read_kv(0, &[last_block], block_size)?;
+    assert_eq!(
+        k_out.dims(),
+        &[block_size, 4, 16],
+        "an exactly-full write must persist every token in the block"
+    );
+
+    Ok(())
+}
+
+/// ...and one token MORE than fits must be rejected.
+///
+/// This is the other side of the same guard; without it, disabling the check
+/// entirely would still pass the test above.
+#[test]
+fn test_write_kv_batch_rejects_one_token_past_the_remainder() -> Result<()> {
+    let device = Device::Cpu;
+    let mut cache = PagedKvCache::new(1, 4, 16, 4, device.clone(), false)?;
+    let block_size = vllm_traits::BLOCK_SIZE;
+    let last_block = cache.num_blocks() - 1;
+
+    let k = Tensor::randn(0.0f32, 1.0, (1, block_size + 1, 4, 16), &device)?;
+    let v = Tensor::randn(0.0f32, 1.0, (1, block_size + 1, 4, 16), &device)?;
+
+    let err = cache
+        .write_kv_batch(0, last_block, 0, &k, &v)
+        .expect_err("writing one token past the last block must be an error");
+    assert!(
+        err.to_string().contains("exceeds available space"),
+        "the error must name the bounds problem; got: {err}"
+    );
+
+    Ok(())
+}
