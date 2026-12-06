@@ -55,7 +55,7 @@ fn arb_sequence(id: u64) -> impl Strategy<Value = Sequence> {
 }
 
 /// Build a sequence with a unique block id derived from the sequence id,
-/// so distinct sequences never share blocks (ref_count stays 1).
+/// so distinct sequences never share blocks (`ref_count` stays 1).
 fn make_seq(id: u64, decode_rounds: u32, status: Status) -> Sequence {
     Sequence {
         id,

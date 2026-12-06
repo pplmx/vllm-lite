@@ -1,5 +1,3 @@
-#![allow(clippy::doc_markdown)]
-
 //! Multi-GPU distributed scheduler integration tests.
 //!
 //! GPU-First Policy: These tests prioritize GPU execution when CUDA is
@@ -20,13 +18,13 @@
 //! normal `--all-features` suite.
 //!
 //! Run with:
-//!   `cargo nextest run` -p vllm-core --test multi_gpu_scheduler --no-fail-fast
+//!   `cargo nextest run` -p vllm-core --test `multi_gpu_scheduler` --no-fail-fast
 //!
 //! Multi-GPU distribution via nextest partitioning (each partition gets a
 //! distinct `CUDA_VISIBLE_DEVICES`):
 //!   for i in $(seq 0 7); do
-//!     CUDA_VISIBLE_DEVICES=$i cargo nextest run -p vllm-core \
-//!       --test multi_gpu_scheduler --features multi-node \
+//!     `CUDA_VISIBLE_DEVICES=$i` cargo nextest run -p vllm-core \
+//!       --test `multi_gpu_scheduler` --features multi-node \
 //!       --partition "hash:$(($i+1))/8" --no-fail-fast &
 //!   done
 
@@ -147,7 +145,7 @@ fn scheduler_block_allocator_free_recycles_blocks() {
     assert_eq!(blocks.len(), 8);
 }
 
-/// EvictionPolicy should select victims based on LRU order — critical
+/// `EvictionPolicy` should select victims based on LRU order — critical
 /// for multi-GPU preemption where blocks must be evicted across GPU
 /// boundaries. Only blocks with refcount <= 1 (not shared across ranks)
 /// are eligible for eviction.
@@ -178,7 +176,7 @@ fn eviction_policy_selects_victims_correctly() {
     );
 }
 
-/// EvictionPolicy cache should be invalidated when blocks change.
+/// `EvictionPolicy` cache should be invalidated when blocks change.
 #[test]
 fn eviction_policy_cache_invalidated_on_change() {
     let mut policy = EvictionPolicy::new();
@@ -341,7 +339,7 @@ fn gpu_scheduler_preempts_under_memory_pressure() {
 }
 
 /// Multi-GPU: batch building should respect GPU partition constraints.
-/// When CUDA_VISIBLE_DEVICES restricts to a single GPU, the scheduler
+/// When `CUDA_VISIBLE_DEVICES` restricts to a single GPU, the scheduler
 /// should still produce valid batches.
 #[cfg(feature = "cuda-graph")]
 #[test]
@@ -496,7 +494,7 @@ fn gpu_scheduler_prefix_cache_sharing() {
     );
 }
 
-/// Multi-GPU: TestHarness should respect GPU-first configuration.
+/// Multi-GPU: `TestHarness` should respect GPU-first configuration.
 /// When `kv_blocks` and `max_batch_size` are configured, the harness
 /// should produce a scheduler that honors those limits.
 #[test]

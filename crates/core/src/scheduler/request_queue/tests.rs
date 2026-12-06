@@ -215,9 +215,9 @@ fn test_drain_by_phase() {
     assert_eq!(queue.phase_len(Phase::Decode), 1);
 }
 
-/// PriorityPolicy: `dequeue` must return sequences ordered by their explicit
+/// `PriorityPolicy`: `dequeue` must return sequences ordered by their explicit
 /// `Priority` value — lower `Priority(n)` means higher scheduling priority and
-/// must be dequeued first. With small seq_ids (< 10) the aging bonus is 0,
+/// must be dequeued first. With small `seq_ids` (< 10) the aging bonus is 0,
 /// so the ordering is determined purely by the user-supplied priority.
 #[test]
 fn test_priority_policy_dequeue_ordering() {
@@ -257,7 +257,7 @@ fn test_priority_policy_dequeue_ordering() {
     assert!(queue.is_empty());
 }
 
-/// PriorityPolicy: `dequeue` must respect priority even when sequences arrive
+/// `PriorityPolicy`: `dequeue` must respect priority even when sequences arrive
 /// in strict FIFO order (i.e. insertion order does not determine dequeue order).
 #[test]
 fn test_priority_policy_overrides_fifo_insertion() {
@@ -286,8 +286,8 @@ fn test_priority_policy_overrides_fifo_insertion() {
     );
 }
 
-/// PriorityPolicy: tie-breaking — when two sequences have the same explicit
-/// `Priority` value, the one that arrived earlier (lower seq_id) must be
+/// `PriorityPolicy`: tie-breaking — when two sequences have the same explicit
+/// `Priority` value, the one that arrived earlier (lower `seq_id`) must be
 /// dequeued first (FIFO within the same priority tier).
 #[test]
 fn test_priority_policy_tiebreak_is_fifo() {

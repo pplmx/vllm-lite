@@ -1,5 +1,3 @@
-#![allow(clippy::doc_markdown)]
-
 //! Engine E2E integration tests under the `cuda-graph` / `multi-node` features.
 //!
 //! These run the full engine pipeline (scheduler → model forward → KV cache
@@ -8,19 +6,19 @@
 //! or touches real `Qwen3Model` weights. They are ordinary CPU tests that
 //! simply need one of the features enabled, so they run in the normal suite.
 //!
-//! (This header used to claim "real CUDA devices" and "real Qwen3Model", and
+//! (This header used to claim "real CUDA devices" and "real `Qwen3Model`", and
 //! four of the tests were `#[ignore = "requires CUDA GPU hardware"]` with a
 //! discarded `let _device = vllm_testing::gpu_device();`. The stub never
 //! dereferences that device, so all four passed unchanged once the attribute
 //! and the call were removed — they had simply never run in CI.)
 //!
 //! Run:
-//!   cargo test --test gpu_engine_e2e -p vllm-core --all-features
+//!   cargo test --test `gpu_engine_e2e` -p vllm-core --all-features
 //!
 //! Multi-GPU distribution via nextest partitioning:
-//!   CUDA_VISIBLE_DEVICES=0 cargo nextest run --run-ignored all \
+//!   `CUDA_VISIBLE_DEVICES=0` cargo nextest run --run-ignored all \
 //!     -p vllm-core --features cuda-graph \
-//!     --test gpu_engine_e2e --partition "hash:1/1"
+//!     --test `gpu_engine_e2e` --partition "hash:1/1"
 //!
 #![cfg(any(feature = "cuda-graph", feature = "multi-node"))]
 #![allow(dead_code)]
@@ -395,7 +393,7 @@ fn engine_e2e_prefix_cache_sharing() {
     );
 }
 
-/// Engine E2E: sampling params (temperature, top_k, top_p) are respected.
+/// Engine E2E: sampling params (temperature, `top_k`, `top_p`) are respected.
 #[test]
 fn engine_e2e_custom_sampling_params() {
     let mut engine = make_engine(512);

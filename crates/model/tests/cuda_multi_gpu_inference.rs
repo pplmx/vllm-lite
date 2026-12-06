@@ -1,5 +1,3 @@
-#![allow(clippy::doc_markdown)]
-
 //! Multi-GPU tensor-parallel inference tests.
 //!
 //! GPU-First Policy: These tests prioritize CUDA GPU execution. They use
@@ -14,13 +12,13 @@
 //!
 //! Run on a machine with N GPUs:
 //!   cargo nextest run --run-ignored all -p vllm-model \
-//!     --features "cuda,multi-node" --test cuda_multi_gpu_inference
+//!     --features "cuda,multi-node" --test `cuda_multi_gpu_inference`
 //!
 //! Multi-GPU distribution via nextest partitioning:
 //!   for i in $(seq 0 7); do
-//!     CUDA_VISIBLE_DEVICES=$i cargo nextest run --run-ignored all \
+//!     `CUDA_VISIBLE_DEVICES=$i` cargo nextest run --run-ignored all \
 //!       -p vllm-model --features "cuda,multi-node" \
-//!       --test cuda_multi_gpu_inference \
+//!       --test `cuda_multi_gpu_inference` \
 //!       --partition "hash:$(($i+1))/8" &
 //!   done
 #![cfg(all(feature = "cuda", feature = "multi-node"))]
@@ -164,7 +162,7 @@ fn cuda_tp2_decode_forward_pass() {
 
 /// Verify that a 2-way TP model produces consistent logits between
 /// prefill and decode modes. The logits shape must be consistent
-/// (vocab_size entries per sequence) regardless of the mode.
+/// (`vocab_size` entries per sequence) regardless of the mode.
 #[test]
 #[ignore = "requires CUDA GPU hardware with >= 2 GPUs"]
 fn cuda_tp2_logits_shape_consistent() {
