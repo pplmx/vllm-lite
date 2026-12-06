@@ -193,7 +193,7 @@ its `Total` differs from the older 591.
 | `engine/**`          |     228 |    190 |     5† |       0 |       33 |
 | `speculative/**`     |     218 |    157 |      0 |       0 |       61 |
 | `metrics/**`         |     228 |    220 |      0 |       0 |        8 |
-| `ha/**`              |      28 |     26 |      0 |       1 |        1 |
+| `ha/**`              |      28 |     27 |      0 |       0 |        1 |
 | `circuit_breaker/**` |      32 |     19 |      0 |       0 |       13 |
 | `error/**`           |      12 |      1 |      0 |       0 |       11 |
 | `routing/**`         |      29 |     29 |      0 |       0 |        0 |
@@ -425,16 +425,21 @@ documented and enforced numbers could disagree.
 when the build that runs the tests has the module `#[cfg]`-ed out. The mutants
 are real, the tests are not compiled, and every one reports MISSED.
 
-Measured on `tracing_init.rs`, which `lib.rs` gates behind
-`#[cfg(feature = "opentelemetry")]` (not a default feature):
+Measured twice, on modules that `lib.rs` / `metrics/exporter/mod.rs` gate
+behind `#[cfg(feature = "opentelemetry")]` (not a default feature):
 
-| Scan                       | Listed | Caught | Missed | Unviable |
-| -------------------------- | -----: | -----: | -----: | -------: |
-| default features           |      7 |      0 |  **7** |        0 |
-| `--features opentelemetry` |      7 |      4 |      0 |        3 |
+| Module                        | Scan                       | Caught | Missed |
+| ----------------------------- | -------------------------- | -----: | -----: |
+| `tracing_init.rs` (7 mutants) | default                    |      0 |  **7** |
+|                               | `--features opentelemetry` |      4 |      0 |
+| `metrics/**` (228 mutants)    | default                    |    165 | **58** |
+|                               | `--features opentelemetry` |    220 |      0 |
 
-Both listings are identical, so nothing about the scan LOOKS different. Only
-the verdicts reveal that one of them never ran a single test of the module.
+The listings are identical within each pair, so nothing about the scan LOOKS
+different. Only the verdicts reveal that one of them never ran the module's
+tests. For `metrics/**` the gap is 58 mutants — a quarter of the module — and
+it stayed invisible because the table's `0` had been measured with the feature
+on while a casual re-scan runs default.
 
 This is the same trap as "`cfg` pairs need two scans" one level up: there the
 falsely-MISSED mutants came from the other arm of a file that was compiled; here

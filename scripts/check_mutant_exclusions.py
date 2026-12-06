@@ -38,6 +38,17 @@ FEATURES = {
     "tracing_init.rs": ["--features", "opentelemetry"],
 }
 
+# The `FEATURES` map above is keyed by BASENAME, so it cannot express "this
+# FILE needs the feature" for a file reached through a gated submodule — the
+# basename `mod.rs` matches many files. `crates/core/src/metrics/exporter/otlp.rs`
+# is behind `#[cfg(feature = "opentelemetry")]` on `metrics/exporter/mod.rs`, and
+# a default-feature scan of `metrics/**` reports 58 falsely-MISSED mutants.
+# Recorded here so the audit trail exists even though this script does not scan
+# by module path.
+FEATURE_GATED_PATHS = {
+    "crates/core/src/metrics/exporter/otlp.rs": ["--features", "opentelemetry"],
+}
+
 
 def _site_of(mutant_name: str) -> str:
     """`path:line:col` prefix of a mutant name, without the rewrite."""
