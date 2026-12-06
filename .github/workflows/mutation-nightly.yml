@@ -61,18 +61,30 @@ jobs:
         # path — they take 30-60 min and would crowd the daily
         # budget if run on cron.
         #
-        # Baselines are derived from observed mutation scores at
-        # P13 ship time and intentionally set conservatively
-        # (5-10pp below observed) so the first nightly run passes
-        # and the score-check has headroom to flag real
-        # regressions without false positives:
-        #   - sampling.rs:  ~45% observed → 40% floor
-        #     (sampling code has many arithmetic mutations that
-        #     only affect specific edge cases; proptest doesn't
-        #     exercise the full probability space, so misses are
-        #     a structural fact rather than a quality concern)
-        #   - scheduler/policy: ~100% on viable observed (K-1.3
-        #     verification) → 95% floor
+        # A floor is only a gate if a real regression trips it. The
+        # original values were set 5-10pp below what those modules
+        # scored BEFORE the debt was paid down, and were never
+        # revisited afterwards -- `sampling.rs` sat at 100% with a 40%
+        # floor, so 60 points of lost coverage (44 mutants) would have
+        # gone unreported. Re-measured 2026-12-06 and raised:
+        #
+        #   - sampling.rs:        100.00% observed (212 caught / 0 missed
+        #                         / 7 unviable on 219) -> 95% floor.
+        #                         Two independent re-scans produced the
+        #                         identical verdict for every mutant, so
+        #                         the old "RNG makes verdicts flip" caveat
+        #                         no longer applies: the seeded path
+        #                         (`random_f32_seeded(seed, step)`) is
+        #                         deterministic and the unstable mutants
+        #                         were either fixed by tests or registered
+        #                         as measured equivalences.
+        #   - scheduler/policy:   100.00% observed -> 95% floor
+        #   - engine/spec_dispatch: 100.00% observed (108 caught /
+        #                         10 unviable) -> 95% floor, up from 75
+        #
+        # 95 rather than 100 leaves room for one legitimate addition
+        # (a new cfg stub, a re-classified equivalence) without
+        # silencing a 5-mutant regression.
         #   - engine/cuda_graph.rs: scanned with `features: all` (see the
         #     cfg-pair note under "Run mutation scan"). Measured under
         #     --all-features: 66.67% (4 caught / 2 missed / 0 timeout, 6
@@ -97,16 +109,18 @@ jobs:
         # Two defect batches fixed in this module (mid-burst stop,
         # mid-burst EOS) had also gone undetected for as long — the
         # module simply was not scanned. Observed score at add time:
-        # 83.67% (41 caught / 6 missed / 2 timeout); the 75% floor
-        # leaves headroom for the known-equivalent mutants
-        # (`elapsed > 0.0` latency guard, the `total_draft > 0`
-        # metrics guard, the `ensure_blocks_for_tokens` idempotent
-        # re-entry, and the `stop_len > matched` log field).
+        # 83.67% (41 caught / 6 missed / 2 timeout) when the entry was
+        # added. Those four known-equivalent mutants (`elapsed > 0.0`
+        # latency guard, the `total_draft > 0` metrics guard, the
+        # `ensure_blocks_for_tokens` idempotent re-entry, and the
+        # `stop_len > matched` log field) have since been registered in
+        # `.cargo/mutants.toml`, so the module scans clean: 108 caught /
+        # 0 missed / 10 unviable = 100%. Floor raised to 95.
         module:
-          - { path: sampling.rs,               baseline: '40' }
+          - { path: sampling.rs,               baseline: '95' }
           - { path: scheduler/policy,          baseline: '95' }
           - { path: engine/cuda_graph.rs,      baseline: '60', features: all }
-          - { path: engine/spec_dispatch,      baseline: '75' }
+          - { path: engine/spec_dispatch,      baseline: '95' }
     steps:
       - uses: actions/checkout@v7
 
