@@ -303,3 +303,110 @@ impl MixtralSparseMoe {
 // decode inputs.
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod validate_top_k_tests {
+    use super::validate_top_k;
+
+    /// `top_k` must be in `1..=num_experts` — the closed upper bound matters.
+    ///
+    /// `top_k > num_experts` relaxed to `>=` rejects `top_k == num_experts`,
+    /// which is the LEGAL "route to every expert" case (Mixtral configs use
+    /// `num_experts_per_tok == num_experts` in their dense-ish variants). The
+    /// doc comment states the bound; nothing tested it.
+    #[test]
+    fn rejects_zero_and_above_the_expert_count() {
+        assert!(
+            validate_top_k(0, 8).is_err(),
+            "top_k 0 selects no experts and divides by a zero weight sum"
+        );
+        assert!(
+            validate_top_k(9, 8).is_err(),
+            "top_k above num_experts would panic in the routing narrow"
+        );
+    }
+
+    #[test]
+    fn accepts_the_whole_legal_range_including_the_upper_bound() {
+        let num_experts = 8;
+        for top_k in 1..=num_experts {
+            assert!(
+                validate_top_k(top_k, num_experts).is_ok(),
+                "top_k {top_k} is within 1..={num_experts} and must be accepted"
+            );
+        }
+        // The boundary on its own, called out so a `>` -> `>=` regression names
+        // the exact case rather than failing somewhere inside the loop.
+        assert!(
+            validate_top_k(num_experts, num_experts).is_ok(),
+            "top_k == num_experts routes to every expert and is LEGAL"
+        );
+    }
+}
+
+#[cfg(test)]
+mod topk_routing_tests {
+    use super::compute_topk_routing;
+    use candle_core::{DType, Device, Tensor};
+
+    /// `compute_topk_routing` must actually route.
+    ///
+    /// Its body could be replaced with `Ok(vec![])` or `Ok(vec![vec![]])` and
+    /// nothing failed — the function had no test at all. Either replacement
+    /// makes `MixtralSparseMoe::forward` produce empty expert output: the MoE
+    /// layer silently contributes nothing instead of routing tokens.
+    ///
+    /// Checks the three things a replacement loses: one entry per expert, one
+    /// route per (token, top-k slot), and weights that sum to 1.
+    #[test]
+    fn routes_tokens_to_top_k_experts_with_normalised_weights() -> candle_core::Result<()> {
+        let device = Device::Cpu;
+        let (num_tokens, num_experts, top_k) = (3usize, 4usize, 2usize);
+
+        // Distinct logits per (token, expert) so the arg-sort is unambiguous.
+        #[rustfmt::skip]
+        let logits = vec![
+            3.0f32, 1.0, 0.5, 0.1,   // token 0: experts 0,1 win
+            0.1f32, 0.2, 4.0, 0.3,   // token 1: experts 0,2 win
+            0.1f32, 3.5, 0.2, 1.0,   // token 2: experts 0,3 win
+        ];
+        let gate_logits = Tensor::from_vec(logits, (num_tokens, 1, num_experts), &device)?
+            .to_dtype(DType::F32)?;
+
+        let routes = compute_topk_routing(&gate_logits, num_tokens, num_experts, top_k)?;
+
+        assert_eq!(
+            routes.len(),
+            num_experts,
+            "the outer vector must have one slot per expert; `Ok(vec![])` loses \
+             them all"
+        );
+
+        let total: usize = routes.iter().map(Vec::len).sum();
+        assert_eq!(
+            total,
+            num_tokens * top_k,
+            "each of the {num_tokens} tokens routes to {top_k} experts, so \
+             {total_expected} routes total; got {total}. An empty inner vec \
+             means no token reached any expert",
+            total_expected = num_tokens * top_k
+        );
+
+        // Per-token weight sums must be 1 — the code renormalises over the
+        // selected experts.
+        let mut sums = vec![0.0f32; num_tokens];
+        for per_expert in &routes {
+            for route in per_expert {
+                sums[route.token_idx as usize] += route.weight;
+            }
+        }
+        for (token, sum) in sums.iter().enumerate() {
+            assert!(
+                (sum - 1.0).abs() < 1e-4,
+                "token {token}'s gating weights must sum to 1, got {sum}"
+            );
+        }
+
+        Ok(())
+    }
+}
