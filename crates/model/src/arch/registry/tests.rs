@@ -111,3 +111,38 @@ fn test_registry_detect_no_match() {
     let config = serde_json::json!({ "other": true });
     assert_eq!(registry.detect(&config), None);
 }
+
+/// Every registered architecture's `name()` must equal its REGISTRY KEY.
+///
+/// The two are separate string literals: `register.rs` writes the key
+/// (`registry.register("mistral", factory)`) and `arch.rs` writes what
+/// `name()` returns. Nothing links them, and `mistral`'s `name()` could be
+/// replaced with `"xyzzy"` with the whole suite green.
+///
+/// A mismatch is not cosmetic: `detect()` returns the KEY, so logs and
+/// diagnostics say one name while `name()` reports another, and any caller
+/// that keys on `name()` (metrics, capability lookups) diverges from the
+/// registry.
+#[test]
+fn every_registered_architecture_name_matches_its_registry_key() {
+    let registry = ArchitectureRegistry::new();
+    crate::arch::register_all_archs(&registry);
+
+    let names = registry.names();
+    assert!(
+        names.len() >= 6,
+        "expected the six shipped architectures to be registered, got {names:?}"
+    );
+
+    for key in names {
+        let arch = registry
+            .get(&key)
+            .unwrap_or_else(|| panic!("registered key `{key}` must be retrievable"));
+        assert_eq!(
+            arch.name(),
+            key,
+            "`{key}`/`name()` must agree; `detect()` returns the key, so a \
+             mismatch makes logs and capability lookups disagree with reality"
+        );
+    }
+}
