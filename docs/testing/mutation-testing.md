@@ -323,10 +323,19 @@ entries were verified unchanged against their floors:
 
 | Matrix entry           | Features |   Score | Floor | Verdict |
 | ---------------------- | -------- | ------: | ----: | ------- |
-| `sampling.rs`          | default  | 100.00% |    40 | pass    |
+| `sampling.rs`          | default  | 100.00% |    95 | pass    |
 | `scheduler/policy`     | default  | 100.00% |    95 | pass    |
 | `engine/cuda_graph.rs` | all      |  66.67% |    60 | pass    |
-| `engine/spec_dispatch` | default  | 100.00% |    75 | pass    |
+| `engine/spec_dispatch` | default  | 100.00% |    95 | pass    |
+
+The floors were raised to 95 on 2026-12-06 once the debt was paid down. They
+had been left at the values chosen when these modules scored far lower, which
+made three of the four entries unable to fail: `sampling.rs` at 100% with a 40%
+floor would have absorbed a 60-point collapse without a word. A synthetic scan
+of 212 caught / 12 missed (94.64%) now exits 1 against the 95 floor and exited
+0 against the old 40 — the difference between a gate and a decoration.
+`engine/cuda_graph.rs` keeps 60 because its 66.67% is two dead
+`cfg(not(...))` stubs, not lost coverage.
 
 Re-measured 2026-12-06 with the runner the workflow actually uses. Every entry
 still clears its floor, and **all four report `timeout=0`** — the `nextest`
