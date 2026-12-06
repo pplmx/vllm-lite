@@ -277,3 +277,38 @@ fn test_awq_dequantize_uses_the_right_group_index() {
         "element 3 must use group 1's scale; got {deq:?}"
     );
 }
+
+/// GPTQ's per-group slice must start at `i * group_size`.
+///
+/// A single-group fixture cannot see this: with `i == 0`, `i * size` and
+/// `i / size` are both 0, so every group reads the first group's data and the
+/// scales come out identical. Two groups whose magnitudes differ 10x make the
+/// mistake visible as a wrong scale on the second group.
+#[test]
+fn test_gptq_quantize_reads_each_group_at_its_own_offset() {
+    let device = Device::Cpu;
+    // Group 0 = [1, 2] (max 2), group 1 = [10, 20] (max 20).
+    let data = vec![1.0f32, 2.0, 10.0, 20.0];
+    let gptq = GPTQQuantization::new(4, 2);
+
+    let weights = gptq.quantize(&data, &[4], &device).unwrap();
+    let scales: Vec<f32> = weights.scales.to_vec1().unwrap();
+    assert_eq!(scales.len(), 2, "two groups");
+    assert!(
+        (scales[0] - 2.0 / 15.0).abs() < 1e-5,
+        "group 0's scale must come from max|data[0..2]| = 2; got {}",
+        scales[0]
+    );
+    assert!(
+        (scales[1] - 20.0 / 15.0).abs() < 1e-5,
+        "group 1's scale must come from max|data[2..4]| = 20; got {}. A slice \
+         start of `i / group_size` reads data[0..2] again and yields 2/15",
+        scales[1]
+    );
+
+    let deq: Vec<f32> = gptq.dequantize(&weights).unwrap().to_vec1().unwrap();
+    assert!(
+        (deq[3] - 20.0).abs() < 0.1,
+        "the last element must dequantize back to ~20; got {deq:?}"
+    );
+}

@@ -98,6 +98,24 @@ mod tests {
         );
     }
 
+    /// `abs(x) * 1000` gives the hash sub-unit resolution.
+    ///
+    /// Without the multiply, `(abs(x) + 1000.0) as u64` truncates every value
+    /// below 1.0 to the same integer (1000), so two payloads differing only in
+    /// their fractional part collide. The existing tests use 1.0 / 2.0 / 3.0,
+    /// whose `* 1000` and `+ 1000` truncations happen to differ too — they do
+    /// not separate the two spellings.
+    #[test]
+    fn block_hash_keeps_sub_unit_resolution() {
+        let a = PagedKvCache::compute_block_hash_from_slice(&[0.5]);
+        let b = PagedKvCache::compute_block_hash_from_slice(&[0.6]);
+        assert_ne!(
+            a, b,
+            "0.5 and 0.6 must hash differently; `abs(x) + 1000` truncates both \
+             to 1000, which is what the `* 1000` scaling prevents"
+        );
+    }
+
     /// The same payload must hash identically every time.
     #[test]
     fn block_hash_is_deterministic() {
