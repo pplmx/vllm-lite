@@ -244,6 +244,15 @@ exclude_re = [
   # with the mutant applied.
   'sampling\.rs:203:27: replace \|\| with &&',
 
+  # `buffer.rs`'s 4D guard, `k_dims.len() != 4 || v_dims.len() != 4`. The
+  # `&&` rewrite is an EQUIVALENCE: the very next check is
+  # `if k_dims != v_dims { Err }`, so the only inputs that reach this line have
+  # `k_dims.len() == v_dims.len()`. With the ranks equal, `a || b` and `a && b`
+  # coincide — both true for a matching non-4D pair, both false for a 4D pair.
+  # Measured: a matching 3D pair returns `Err(Expected 4D tensors for batch)`
+  # under the mutant too.
+  'buffer\.rs:45:30: replace \|\| with &&',
+
   # `apply_logit_bias`'s guard, `bias.is_empty() || logits.is_empty()`,
   # relaxed to `&&`. Skipping the early return when only ONE side is empty
   # still does nothing: with an empty `logits` every `idx < logits.len()` is

@@ -619,3 +619,65 @@ fn test_write_kv_batch_rejects_one_token_past_the_remainder() -> Result<()> {
 
     Ok(())
 }
+
+/// Each dimension of the shape guard must reject on its OWN.
+///
+/// The guard is `dims[0] != 1 || dims[1] != num_heads || dims[2] != head_dim`.
+/// Rewriting the first `||` to `&&` makes it fire only when the leading
+/// condition AND the next one both hold, so a shape wrong in exactly one place
+/// slips through. The existing test perturbs only `head_dim` (the last term),
+/// which keeps the expression true either way.
+#[test]
+fn test_write_kv_rejects_each_wrong_dimension_independently() -> Result<()> {
+    let device = Device::Cpu;
+    // `PagedKvCache::new(num_layers, num_heads, head_dim, num_blocks, ..)`
+    let mut cache = PagedKvCache::new(1, 2, 4, 4, device.clone(), false)?;
+    let (heads, head_dim) = (2usize, 4usize);
+
+    let good_k = Tensor::ones((1, heads, head_dim), DType::F32, &device)?;
+
+    // (label, v shape) — each perturbs exactly one position of [1, 4, 4].
+    for (label, shape) in [
+        ("batch dim", (2usize, heads, head_dim)),
+        ("num_heads", (1, heads + 1, head_dim)),
+        ("head_dim", (1, heads, head_dim + 1)),
+    ] {
+        let bad_v = Tensor::ones(shape, DType::F32, &device)?;
+        let result = cache.write_kv(0, 0, 0, &good_k, &bad_v);
+        assert!(
+            result.is_err(),
+            "a v tensor with the wrong {label} (shape {shape:?}) must be rejected"
+        );
+    }
+
+    // And the correct shape still works, so the guard is not simply rejecting
+    // everything.
+    let good_v = Tensor::ones((1, heads, head_dim), DType::F32, &device)?;
+    cache.write_kv(0, 0, 0, &good_k, &good_v)?;
+
+    Ok(())
+}
+
+/// Same for the batch entry point's 4D check.
+///
+/// `k_dims.len() != 4 || v_dims.len() != 4` relaxed to `&&` rejects only when
+/// BOTH tensors are non-4D. The first attempt at this test paired a 3D k with
+/// a 4D v — which never reaches the guard, because the `k_dims != v_dims`
+/// check above it rejects the mismatch first (measured: the mutant stayed
+/// green). Both tensors must be the same WRONG rank.
+#[test]
+fn test_write_kv_batch_rejects_two_matching_non_4d_tensors() -> Result<()> {
+    let device = Device::Cpu;
+    let mut cache = PagedKvCache::new(1, 2, 4, 4, device.clone(), false)?;
+    let (heads, head_dim) = (2usize, 4usize);
+
+    // Same rank, same dims — so `k_dims != v_dims` does NOT fire, and the only
+    // thing standing between this input and a write is the 4D guard.
+    let three_d = Tensor::ones((1, heads, head_dim), DType::F32, &device)?;
+    assert!(
+        cache.write_kv_batch(0, 0, 0, &three_d, &three_d).is_err(),
+        "two matching 3D tensors must be rejected by the 4D guard"
+    );
+
+    Ok(())
+}
