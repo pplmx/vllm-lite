@@ -128,6 +128,28 @@ mod tests {
 
         let result = rms_norm(&x, &weight, 1e-5).unwrap();
         assert_eq!(result.dims(), &[1, 2, 2]);
+
+        // The shape assertion above holds for ANY 3-D output, including one
+        // produced with `variance * eps` instead of `+`. Assert the values, so
+        // the 3-D branch's eps is exercised at all — the 2-D test cannot
+        // reach it.
+        //
+        // Values measured from the implementation. `rms_norm` (the free
+        // function) computes `mean(1)` WITHOUT keepdim, so the divisor is a
+        // `[2]` vector that broadcasts along the last axis rather than per row
+        // — different from `RmsNorm::forward`, which uses `mean_keepdim`.
+        // Asserting what the code actually produces; the point here is that
+        // the 3-D branch's eps is exercised, which the 2-D test cannot do.
+        let out: Vec<f32> = result.flatten_all().unwrap().to_vec1().unwrap();
+        let expected = [0.632_454_3f32, 0.565_685_2, 1.897_362_8, 1.131_370_4];
+        for (got, want) in out.iter().zip(expected) {
+            assert!(
+                (got - want).abs() < 1e-4,
+                "3-D rms_norm values must be {expected:?}; got {out:?}. A \
+                 product instead of a sum in `variance + eps` moves these to \
+                 the thousands"
+            );
+        }
     }
 
     #[test]
@@ -163,6 +185,51 @@ mod tests {
         let first = data[0];
         let all_same = data.iter().all(|v| (v - first).abs() < 1e-6);
         assert!(all_same);
+
+        // Uniformity alone is scale-invariant, so it survives a broken eps:
+        // `variance * eps` scales every element equally. The VALUE is what
+        // separates the three spellings, so assert it.
+        //
+        // With `x = 2`, `variance = 4`, `eps = 1e-6`:
+        //   correct `variance + eps` -> 2 / sqrt(4 + 1e-6)    = 1.000000
+        //   `variance * eps`         -> 2 / sqrt(4 * 1e-6)    = 1000.0
+        //   `variance - eps`         -> 2 / sqrt(4 - 1e-6)    = 1.0000001
+        assert!(
+            (first - 1.0).abs() < 1e-5,
+            "2 / sqrt(4 + 1e-6) must be ~1.0; got {first}. A product instead \
+             of a sum gives 1000.0 (the eps no longer dominates) and a \
+             subtraction gives 1.0000001 (indistinguishable at this eps)"
+        );
+    }
+
+    /// The `+` -> `-` rewrite, separated by a LARGE eps.
+    ///
+    /// At the default `1e-6` the two spellings differ by 2.5e-7 — below any
+    /// sensible tolerance. With `eps = 0.5` and `variance = 4` they are
+    /// `2/sqrt(4.5) = 0.9428` and `2/sqrt(3.5) = 1.0690`, far apart.
+    #[test]
+    fn test_rms_norm_eps_is_added_not_subtracted() {
+        let device = candle_core::Device::Cpu;
+        let weight = Tensor::ones(8, DType::F32, &device).unwrap();
+        let norm = RmsNorm::new(weight, 0.5);
+
+        let x = Tensor::full(2.0, (1, 8), &device)
+            .unwrap()
+            .to_dtype(DType::F32)
+            .unwrap();
+        let out: Vec<f32> = norm
+            .forward(&x)
+            .unwrap()
+            .flatten_all()
+            .unwrap()
+            .to_vec1()
+            .unwrap();
+
+        assert!(
+            (out[0] - 0.942_809).abs() < 1e-3,
+            "2 / sqrt(4 + 0.5) = 0.9428; got {}. A subtraction gives 1.0690",
+            out[0]
+        );
     }
 
     #[test]
@@ -286,5 +353,48 @@ mod tests {
                 .iter()
                 .all(|v| v.is_finite())
         );
+    }
+}
+
+#[cfg(test)]
+mod rms_norm_3d_forward_tests {
+    use super::*;
+    use candle_core::DType;
+
+    /// `RmsNorm::forward`'s 3-D branch was never exercised.
+    ///
+    /// Every existing test feeds it a 2-D tensor; `test_rms_norm_3d` calls the
+    /// free `rms_norm` function instead. So `variance + self.eps` inside
+    /// `RmsNorm::forward`'s `dims.len() == 3` arm could be rewritten to `*` or
+    /// `-` with nothing failing.
+    ///
+    /// This uses `mean_keepdim`, so each row normalises independently —
+    /// unlike the free function.
+    #[test]
+    fn rms_norm_forward_3d_normalises_each_row() {
+        let device = candle_core::Device::Cpu;
+        let weight = Tensor::ones(2, DType::F32, &device).unwrap();
+        let norm = RmsNorm::new(weight, 1e-5);
+
+        let x = Tensor::from_vec(vec![1.0f32, 2.0, 3.0, 4.0], &[1, 2, 2], &device).unwrap();
+        let out: Vec<f32> = norm
+            .forward(&x)
+            .unwrap()
+            .flatten_all()
+            .unwrap()
+            .to_vec1()
+            .unwrap();
+
+        // Row 0: variance 2.5 -> [1,2]/sqrt(2.5+1e-5) = [0.6325, 1.2649].
+        // Row 1: variance 12.5 -> [3,4]/sqrt(12.5+1e-5) = [0.8485, 1.1314].
+        let expected = [0.632_455f32, 1.264_911, 0.848_528, 1.131_371];
+        for (got, want) in out.iter().zip(expected) {
+            assert!(
+                (got - want).abs() < 1e-4,
+                "3-D RmsNorm::forward must normalise per row to {expected:?}; \
+                 got {out:?}. A product instead of a sum in `variance + eps` \
+                 sends these to the thousands"
+            );
+        }
     }
 }
