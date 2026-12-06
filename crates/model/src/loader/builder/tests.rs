@@ -254,3 +254,33 @@ fn test_architecture_maps_every_registered_name() {
         );
     }
 }
+
+/// `capabilities()` must return `Some` for a detected architecture.
+///
+/// It is a SEPARATE method from `detected_capabilities()` (which the tests
+/// above use): the public one returns `Option` and is what callers consult to
+/// refuse a request with 501. Replacing its body with `None` survived, because
+/// nothing asserted the `Some` case — and a permanent `None` would make every
+/// model look like an unknown architecture.
+#[test]
+fn test_capabilities_returns_some_for_a_detected_architecture() {
+    let temp_dir = TempDir::new().unwrap();
+    let config_path = temp_dir.path().join("config.json");
+    std::fs::write(
+        &config_path,
+        r#"{"model_type": "qwen3", "hidden_size": 64, "num_attention_heads": 4}"#,
+    )
+    .unwrap();
+
+    let loader = ModelLoader::builder(Device::Cpu)
+        .with_model_dir(temp_dir.path().to_str().unwrap().to_string())
+        .build()
+        .unwrap();
+
+    let caps = loader.capabilities();
+    assert!(
+        caps.is_some(),
+        "a detected architecture must yield capabilities; `None` means \
+         \"unknown, refuse with 501\" and would disable every model"
+    );
+}
