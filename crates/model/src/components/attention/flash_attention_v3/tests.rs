@@ -613,3 +613,48 @@ fn test_mqa_flash_attention_scales_by_inverse_sqrt_head_dim() {
         got[0]
     );
 }
+
+/// The dropout-guard boundary, which IS reachable in f32.
+///
+/// After computing `dropout_scale`, the code skips the multiply when
+/// `|scale - 1.0| < f32::EPSILON`. Relaxing `<` to `<=` or `==` takes the skip
+/// at exact equality instead of the multiply, and `dropout_p = f32::EPSILON`
+/// lands exactly there: `1/(1 - EPSILON) - 1` is bit-for-bit `f32::EPSILON`
+/// (verified in Rust, not assumed).
+///
+/// At that point `scale` is `1.0000001`, so multiplying the output by it
+/// changes the low bit. The original (`<` false there) multiplies; `<=` and
+/// `==` skip and return 1.0 exactly.
+#[test]
+fn test_flash_attention_v3_dropout_guard_boundary() -> Result<()> {
+    use candle_core::Tensor;
+
+    let (batch, heads, seq, dim) = (1usize, 1usize, 2usize, 4usize);
+    let make = |p: f32| {
+        FlashAttentionV3::new(FlashAttentionV3Config {
+            num_heads: heads,
+            head_dim: dim,
+            dropout_p: p,
+            causal: false,
+            window_size: None,
+        })
+    };
+
+    let q = Tensor::ones((batch, heads, seq, dim), candle_core::DType::F32, DEVICE)?;
+    let k = q.clone();
+    let v = q.clone();
+
+    let out = make(f32::EPSILON).forward(&q, &k, &v)?;
+    let got: Vec<f32> = out.flatten_all()?.to_vec1()?;
+
+    // Attention output is exactly 1.0 (uniform weights over identical values).
+    // Multiplying by 1.0000001 gives 1.0000001; skipping the multiply gives 1.0.
+    assert!(
+        got[0] > 1.0,
+        "at |dropout_scale - 1| == EPSILON the guard must be FALSE, so the \
+         multiply happens and the output exceeds 1.0; got {}. A `<=` or `==` \
+         rewrite skips the multiply and returns exactly 1.0",
+        got[0]
+    );
+    Ok(())
+}

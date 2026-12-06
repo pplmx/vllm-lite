@@ -304,6 +304,32 @@ exclude_re = [
   # window size in use. `>=` therefore picks the same `i` as `>`. Measured: the
   # whole `su` test set stays green under the rewrite.
   'rope\.rs:457:37: replace > with >=',
+
+  # `flash_attention_v3.rs`'s dropout guard, `if self.dropout_p > 0.0`. The
+  # `>=` rewrite is an EQUIVALENCE: at `p == 0.0` the original takes the `else`
+  # branch and yields `dropout_scale = 1.0`, while the mutant computes
+  # `1.0 / (1.0 - 0.0)` — also exactly `1.0`. Both then skip the multiply. For
+  # every `p > 0` the two spellings agree, and `p < 0` is not a valid dropout
+  # probability. Measured: the whole `flash_attention_v3` test set stays green.
+  'flash_attention_v3\.rs:104:47: replace > with >=',
+
+  # `flash_attention_v3.rs`'s skip-the-multiply guard,
+  # `(dropout_scale - 1.0).abs() < f32::EPSILON`. Two rewrites are
+  # EQUIVALENCES because `dropout_scale` is either exactly 1.0 (p <= 0) or
+  # strictly greater (p > 0):
+  #
+  # - `-` -> `+`: `(s + 1.0).abs()` is at least 2, never below EPSILON, so the
+  #   mutant ALWAYS multiplies. When `s == 1.0` that multiply is by 1.0 — the
+  #   identity — so the result matches the early return. When `s > 1` both
+  #   multiply. Nothing observable differs.
+  # - `-` -> `/`: `(s / 1.0).abs()` is `s`, which is at least 1 and therefore
+  #   never below EPSILON either — same argument.
+  #
+  # `<=` and `==` on the ORIGINAL comparison are NOT excluded: they diverge at
+  # `dropout_p = f32::EPSILON`, which is reachable (verified), and are covered
+  # by `test_flash_attention_v3_dropout_guard_boundary`.
+  'flash_attention_v3\.rs:111:27: replace - with \+',
+  'flash_attention_v3\.rs:111:27: replace - with /',
   'rope\.rs:351:24: replace - with \+',
   'rope\.rs:370:24: replace - with \+',
   'rope\.rs:370:24: replace - with /',
