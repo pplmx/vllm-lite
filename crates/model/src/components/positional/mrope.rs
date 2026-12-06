@@ -326,4 +326,42 @@ mod tests {
             );
         }
     }
+
+    /// Each section must read its own slice of the head dimension.
+    ///
+    /// `apply` walks `sections` with `offset += section`, narrowing
+    /// `[offset, offset + section)`. Rewritten to `offset *= section` the
+    /// accumulator stays 0 (it starts at 0), so EVERY section re-reads the
+    /// first slice — and the output shape is still correct, which is why the
+    /// existing tests miss it.
+    ///
+    /// With `sections = [2, 2]` on `q = [1, 2, 3, 4]`, section 0 sees `[1, 2]`
+    /// and section 1 must see `[3, 4]`. Under the mutant section 1 sees
+    /// `[1, 2]` again, so the last two outputs equal the first two.
+    #[test]
+    fn test_mrope_each_section_reads_its_own_slice() {
+        let device = Device::Cpu;
+        let rope = MRoPE::new(4, 10000.0, vec![2, 2], 1.0);
+        let q = Tensor::from_vec(vec![1.0f32, 2.0, 3.0, 4.0], (1, 1, 1, 4), &device).unwrap();
+
+        let (q_out, k_out) = rope.apply(&q, &q, &[1i64]).unwrap();
+        let v: Vec<f32> = q_out.flatten_all().unwrap().to_vec1().unwrap();
+        assert_eq!(v.len(), 4, "shape must be preserved");
+
+        // Section 0 rotates [1, 2]; section 1 rotates [3, 4]. The two sections
+        // produce different outputs precisely because their INPUTS differ.
+        let first_pair = [v[0], v[1]];
+        let second_pair = [v[2], v[3]];
+        assert!(
+            (first_pair[0] - second_pair[0]).abs() > 1e-3
+                || (first_pair[1] - second_pair[1]).abs() > 1e-3,
+            "the two sections must not produce identical output — that means \
+             both read the same slice. got {v:?}; an `offset *= section` loop \
+             leaves the offset at 0 and re-reads [1, 2]"
+        );
+
+        // Sanity: the k side must agree with the q side (same input, same code).
+        let kv: Vec<f32> = k_out.flatten_all().unwrap().to_vec1().unwrap();
+        assert_eq!(v, kv, "apply(q, k) must treat q and k identically here");
+    }
 }
