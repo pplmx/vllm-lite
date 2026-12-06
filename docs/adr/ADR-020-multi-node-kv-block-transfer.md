@@ -31,8 +31,10 @@ By v31.0 Phase 31-A (chunked prefill correctness) and Phase 31-A
 follow-up (ARCH-02 sampling seam), the prerequisites are met — the
 single-node KV lifecycle is correct, and sampling honors per-sequence
 params. OPS-31d closes the *protocol layer* gap. Engine-side wiring
-(plumbing `Arc<PagedKvCache>` through `MemoryManager`) is explicitly
-**not** in scope — that's a model-crate touch deferred to v32+.
+(plumbing `Arc<PagedKvCache>` through `MemoryManager`) was **not** in
+OPS-31d's scope; it landed later, in v31.0 P40 (the
+`PagedKvCacheWrapper: BlockDataSource` impl) and P41 (the builder +
+server-bootstrap plumbing). See §5.
 
 ## Decision
 
@@ -130,7 +132,20 @@ Both server and client bump `max_decoding_message_size` and
   doubling. The `MAX_BLOCK_TRANSFER_BYTES` constant is the single
   knob to bump if/when 64 MiB becomes tight.
 
-### 5. Engine integration deferred (v32+ / OPS-32a)
+### 5. Engine integration (shipped in v31.0 P40 + P41)
+
+> **Update (2026-12-06): this section described the OPS-31d end state, not
+> the current one.** The plumbing below HAS shipped:
+> `EngineBuilder::with_paged_kv_cache` (`core/src/engine/ctor/builder.rs`)
+> forwards the cache to `SchedulerEngine::set_block_data_source` →
+> `MemoryManager::block_data_source`, and `server/src/bootstrap/engine.rs`
+> calls it under `#[cfg(feature = "multi-node")]` whenever the loader exposes
+> a `PagedKvCache`. `PagedKvCacheWrapper` exists in
+> `model/src/paged_tensor/paged_kv_cache_wrapper.rs`. The
+> `Status::unavailable("... no BlockDataSource wired in")` arm still exists,
+> but as the fallback for a server built without that wiring rather than as
+> the default-build behaviour. The paragraphs below are kept as the record of
+> what OPS-31d did NOT cover.
 
 The wiring that closes the loop end-to-end:
 
@@ -144,7 +159,8 @@ GrpcState.block_data_source ─► transfer_kv_block handler
 PeerClient.fetch_block ─► DistributedKVCache::fetch_block
 ```
 
-is **not** shipped in v31.0. The `PagedKvCacheWrapper` requires
+was **not** shipped in OPS-31d (it shipped afterwards, in P40/P41 — see the
+update above). The `PagedKvCacheWrapper` requires
 plumbing `Arc<PagedKvCache>` from `crates/model/src/paged_tensor/`
 through `crates/core/src/scheduler/memory/MemoryManager` — a
 model-crate touch that the technical due diligence deferred. Without
@@ -152,8 +168,8 @@ the wrapper, the gRPC server answers
 `Status::unavailable("TransferKVBlock called but no BlockDataSource
 wired in")` for every block transfer, so multi-node replication
 works for `(block_id, chain_hash)` *intent* but actual block bytes
-stay local-only in the default engine build. OPS-32a is the next
-phase for this work.
+stay local-only in that configuration. OPS-32a was the follow-up phase and
+delivered this.
 
 ### 6. Removal of the legacy `GetKVCache` RPC
 
