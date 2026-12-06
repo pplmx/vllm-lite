@@ -727,3 +727,75 @@ fn test_write_kv_batch_rejects_each_wrong_dimension_independently() -> Result<()
 
     Ok(())
 }
+
+/// A quantized write of an ALL-ZERO block must stay zero, not become NaN.
+///
+/// The scale is `max_val / 127.0` when `max_val > 0.0`, else `1.0`. That guard
+/// exists for the degenerate case: with `max_val == 0` the division yields
+/// `scale = 0.0`, and the very next step divides every element by it
+/// (`v / scale`), producing `0/0 = NaN`. Writing an all-zero block is not
+/// exotic — a freshly allocated KV block that has not been filled yet looks
+/// exactly like that.
+///
+/// `cargo mutants` relaxed `>` to `>=`, `==`, and `<`; all three survived
+/// because every existing quantized test writes `10.0` / `20.0`.
+#[test]
+fn test_quantized_write_of_an_all_zero_block_stays_zero() -> Result<()> {
+    let device = Device::Cpu;
+    let mut cache = PagedKvCache::new(1, 2, 4, 4, device.clone(), true)?;
+    let (heads, head_dim) = (2usize, 4usize);
+
+    let zeros = Tensor::zeros((1, heads, head_dim), DType::F32, &device)?;
+    cache.write_kv(0, 0, 0, &zeros, &zeros)?;
+
+    let (k_out, v_out) = cache.read_kv(0, &[0], 1)?;
+    for (name, t) in [("k", k_out), ("v", v_out)] {
+        let values: Vec<f32> = t.flatten_all()?.to_vec1()?;
+        assert!(
+            values.iter().all(|x| x.is_finite()),
+            "{name} came back with a non-finite value {values:?} — the zero \\
+             block must keep `scale = 1.0` rather than dividing by zero"
+        );
+        assert!(
+            values.iter().all(|x| x.abs() < 1e-6),
+            "{name} must round-trip to zero; got {values:?}"
+        );
+    }
+
+    Ok(())
+}
+
+/// The quantizer's SCALE must actually be derived from the block's max.
+///
+/// `scale = max_val / 127.0` is what gives INT8 its resolution. Rewriting the
+/// guard to `max_val < 0.0` — always false, since `max_val` is a max of
+/// `abs()` — leaves `scale = 1.0`, which rounds every value to the nearest
+/// INTEGER. A block whose values are all multiples of 1.0 cannot tell the
+/// difference (that is why the existing `10.0` / `20.0` fixtures pass either
+/// way); a small value beside a large one can.
+#[test]
+fn test_quantized_write_uses_a_scale_derived_from_the_block_max() -> Result<()> {
+    let device = Device::Cpu;
+    let mut cache = PagedKvCache::new(1, 2, 4, 4, device.clone(), true)?;
+    let (heads, head_dim) = (2usize, 4usize);
+
+    // One large anchor sets `max_val = 12.0`, so the real scale is 12/127 —
+    // fine enough to keep 0.37. With `scale = 1.0` it would round to 0.
+    let mut vals = vec![12.0f32; heads * head_dim - 1];
+    vals.push(0.37);
+    let k = Tensor::from_slice(&vals, (1, heads, head_dim), &device)?;
+    let v = Tensor::from_slice(&vals, (1, heads, head_dim), &device)?;
+
+    cache.write_kv(0, 0, 0, &k, &v)?;
+    let (k_out, _) = cache.read_kv(0, &[0], 1)?;
+    let out: Vec<f32> = k_out.flatten_all()?.to_vec1()?;
+
+    assert!(
+        out.iter().any(|x| (x - 0.37).abs() < 0.05),
+        "the 0.37 element must survive quantization; got {out:?}. An integer \
+         step (scale = 1.0) rounds it to 0.0, which means the scale was not \
+         derived from the block max"
+    );
+
+    Ok(())
+}
