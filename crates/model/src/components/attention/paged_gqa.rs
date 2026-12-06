@@ -200,6 +200,26 @@ mod tests {
         let device = Device::Cpu;
         assert!(prefill_causal_mask(4, 4, &device).unwrap().is_some());
         assert!(prefill_causal_mask(1, 5, &device).unwrap().is_none());
+
+        // The `(1, 5)` case above cannot separate `&&` from `||`: there
+        // `1 == 5` is false AND `1 > 1` is false, so both spellings give false.
+        // A single-token square (1, 1) is the case that differs — `&&` is false
+        // (`1 > 1` fails) and `||` is TRUE (`1 == 1`), which would hand a
+        // 1x1 causal mask to a single-token prefill that does not need one.
+        assert!(
+            prefill_causal_mask(1, 1, &device).unwrap().is_none(),
+            "a single-token prefill must get NO mask; `||` would return one"
+        );
+
+        // Both conditions must be able to veto on their own.
+        assert!(
+            prefill_causal_mask(3, 5, &device).unwrap().is_none(),
+            "q_seq != kv_seq must veto even when q_seq > 1"
+        );
+        assert!(
+            prefill_causal_mask(2, 2, &device).unwrap().is_some(),
+            "a square prefill longer than one token needs the mask"
+        );
     }
 
     #[test]
@@ -324,6 +344,57 @@ mod tests {
         let mask = prefill_causal_mask(seq_len, seq_len, &device)?.unwrap();
         let out = compute_gqa_attention(&q, &k, &v, head_dim, Some(&mask))?;
         assert_eq!(out.dims(), &[1, num_heads, seq_len, head_dim]);
+        Ok(())
+    }
+
+    /// The softmax temperature must be `1 / sqrt(head_dim)`.
+    ///
+    /// Rewriting that `/` to `*` makes the scale `1 * sqrt(head_dim)` = 2.83
+    /// instead of 0.354 — a 64x sharper softmax — and `%` makes it 1.0. Shape
+    /// assertions cannot see any of it, which is why all three survived.
+    ///
+    /// With `q == k` and `v == identity`, the answer is the attention-weighted
+    /// average, which a wrong temperature changes in a way that is checked
+    /// below against the values computed from `1/sqrt(8)`.
+    #[test]
+    fn test_compute_gqa_attention_scales_by_inverse_sqrt_head_dim() -> Result<()> {
+        let device = Device::Cpu;
+        let (num_heads, head_dim, seq_len) = (1usize, 8usize, 2usize);
+
+        // Two positions whose first coordinate dominates so the softmax weights
+        // are far from uniform; a temperature error flips them.
+        let q = Tensor::from_vec(
+            vec![
+                1.0f32, 0., 0., 0., 0., 0., 0., 0., 0.5, 0., 0., 0., 0., 0., 0., 0.,
+            ],
+            (1, num_heads, seq_len, head_dim),
+            &device,
+        )?;
+        let k = q.clone();
+        let v = Tensor::from_vec(
+            vec![
+                1.0f32, 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0.,
+            ],
+            (1, num_heads, seq_len, head_dim),
+            &device,
+        )?;
+
+        let out = compute_gqa_attention(&q, &k, &v, head_dim, None)?;
+        let got: Vec<f32> = out.flatten_all()?.to_vec1()?;
+
+        // Raw scores for row 0 over [k0, k1]: q0·k0 = 1.0, q0·k1 = 0.5.
+        // Scaled by 1/sqrt(8) = 0.35355 the softmax weight on position 0 is
+        // exp(0.35355)/(exp(0.35355)+exp(0.17678)) = 0.5441.
+        // With the scale as `*` (2.828) it is 0.8044, and as `%` (1.0) 0.6225 —
+        // all three are far apart.
+        let w0 = 0.544_079f32;
+        // v's only non-zero column is 1.0 at pos 0, so the output's first
+        // coordinate is exactly w(pos 0).
+        assert!(
+            (got[0] - w0).abs() < 1e-4,
+            "row 0 must weight position 0 by {w0} at scale 1/sqrt(8); got {}.              A `*` instead of `/` makes the scale 2.83 and pushes this to ~1.0;              `%` makes it 1.0 and gives ~0.5",
+            got[0]
+        );
         Ok(())
     }
 
