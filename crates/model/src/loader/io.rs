@@ -145,6 +145,32 @@ mod tests {
     use std::fs;
     use tempfile::TempDir;
 
+    /// The mmap window bounds must be big powers of two, not accidental sums.
+    ///
+    /// `100 * 1024 * 1024` rewritten to `100 + 1024 + 1024` gives 2148 BYTES,
+    /// and `10 * 1024 * 1024 * 1024` similarly collapses to 2058 — an empty
+    /// `2148..=2058` range that disables mmap entirely. `/` gives 0 for both,
+    /// which does the same. None of that is a correctness bug (the read
+    /// fallback still works) but it silently costs performance on every
+    /// checkpoint load, and nothing asserted the values.
+    #[test]
+    fn test_mmap_window_is_100mib_to_10gib() {
+        assert_eq!(
+            MMAP_THRESHOLD_BYTES,
+            100 * 1024 * 1024,
+            "the mmap threshold is 100 MiB"
+        );
+        assert_eq!(
+            MAX_MMAP_SIZE,
+            10 * 1024 * 1024 * 1024,
+            "the mmap ceiling is 10 GiB"
+        );
+        assert!(
+            MMAP_THRESHOLD_BYTES < MAX_MMAP_SIZE,
+            "the window must not be empty; an inverted range disables mmap"
+        );
+    }
+
     #[test]
     fn test_find_safetensors_single_file() {
         let temp_dir = TempDir::new().unwrap();
@@ -207,4 +233,55 @@ mod tests {
         let data = load_file_mmap_or_read(&file).unwrap();
         assert_eq!(data, b"test");
     }
+}
+
+/// `convert_tensor` was entirely untested — and it is where every loaded
+/// weight passes through.
+///
+/// All nine mutants of its three dtype arms survived: deleting the `BF16`,
+/// `F16` or `F32` arm, and rewriting each element-count division (`len / 2`,
+/// `len / 2`, `len / 4`) to `%` or `*`.
+///
+/// The division is the load-bearing part: `n` is the number of ELEMENTS, and
+/// the unsafe `from_raw_parts` below reads exactly `n` of them. `%` gives the
+/// byte remainder (0 or 1) and `*` gives a count far past the buffer.
+#[test]
+fn test_convert_tensor_handles_every_supported_dtype() -> Result<()> {
+    use half::{bf16, f16};
+    use safetensors::Dtype;
+    use safetensors::tensor::TensorView;
+
+    let device = Device::Cpu;
+
+    let f32_vals = [1.0f32, -2.0f32];
+    let f32_bytes: Vec<u8> = f32_vals.iter().flat_map(|v| v.to_le_bytes()).collect();
+    let bf16_bytes: Vec<u8> = f32_vals
+        .iter()
+        .flat_map(|v| bf16::from_f32(*v).to_bits().to_le_bytes())
+        .collect();
+    let f16_bytes: Vec<u8> = f32_vals
+        .iter()
+        .flat_map(|v| f16::from_f32(*v).to_bits().to_le_bytes())
+        .collect();
+
+    for (label, dtype, bytes, tolerance) in [
+        ("F32", Dtype::F32, &f32_bytes, 1e-6f32),
+        ("BF16", Dtype::BF16, &bf16_bytes, 1e-2),
+        ("F16", Dtype::F16, &f16_bytes, 1e-2),
+    ] {
+        let view = TensorView::new(dtype, vec![2], bytes)
+            .unwrap_or_else(|e| panic!("{label} TensorView: {e}"));
+        let t = convert_tensor(&view, &device)
+            .unwrap_or_else(|e| panic!("{label} convert_tensor: {e}"));
+
+        assert_eq!(t.dims(), &[2], "{label} must keep the element count");
+        let got: Vec<f32> = t.flatten_all()?.to_vec1()?;
+        assert!(
+            (got[0] - 1.0).abs() < tolerance && (got[1] + 2.0).abs() < tolerance,
+            "{label} must dequantize to [1.0, -2.0]; got {got:?}. A `/` -> `%` \
+             rewrite yields a one-element tensor and a `*` one past the buffer"
+        );
+    }
+
+    Ok(())
 }
