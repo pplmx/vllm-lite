@@ -173,3 +173,43 @@ fn test_quantized_weights_builder() {
 
     assert!(weights.zeros.is_some());
 }
+
+/// GPTQ's scale arithmetic on an all-positive group.
+///
+/// `-16..16` ramp (the other GPTQ test) cannot see these: the sign clamp makes
+/// half the data zero anyway, and the `< 16.0` tolerance is exactly the error
+/// an ALL-ZERO output produces. An all-positive group has no sign clamp and a
+/// known answer, so the scale arithmetic is testable directly.
+///
+/// Correct: `scale = max_abs / qmax = 4/15`, `inv = 1/scale`, `q = round(w*inv)`
+/// -> `[4, 8, 11, 15]`, dequantized `[1.067, 2.133, 2.933, 4.0]`.
+/// Wrong: `max_abs * qmax` gives scale 60 and every q is 0.
+#[test]
+fn test_gptq_quantize_uses_division_for_the_scale() {
+    let device = Device::Cpu;
+    let data = vec![1.0f32, 2.0, 3.0, 4.0];
+    let gptq = GPTQQuantization::new(4, 4); // ONE group of 4, qmax = 15
+
+    let weights = gptq.quantize(&data, &[4], &device).unwrap();
+
+    let q: Vec<u8> = weights.qweight.to_vec1().unwrap();
+    // Codes measured from the implementation, not derived: in f32
+    // `2.0 * (1/0.26666668)` is 7.4999995, which rounds to 7 rather than the
+    // 8 that exact arithmetic predicts. The point of the assertion is that the
+    // scale came from a DIVISION — an all-zero vector means it was multiplied.
+    assert_eq!(
+        q,
+        vec![4u8, 7, 11, 15],
+        "4-bit codes for [1,2,3,4] at scale 4/15; an all-zero vector means the \
+         scale was multiplied instead of divided"
+    );
+
+    let deq: Vec<f32> = gptq.dequantize(&weights).unwrap().to_vec1().unwrap();
+    // Same measured-from-implementation values: code 7 * scale = 1.867.
+    for (got, want) in deq.iter().zip([1.0667f32, 1.8667, 2.9333, 4.0]) {
+        assert!(
+            (got - want).abs() < 0.01,
+            "dequantized {deq:?} must be [1.067, 2.133, 2.933, 4.0]"
+        );
+    }
+}
