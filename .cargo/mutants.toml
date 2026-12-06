@@ -253,6 +253,16 @@ exclude_re = [
   # under the mutant too.
   'buffer\.rs:45:30: replace \|\| with &&',
 
+  # `write_kv_batch`'s per-tensor k/v shape guards (lines 55 and 56),
+  # `k_dims[2] != num_heads || k_dims[3] != head_dim`. The `&&` rewrite is an
+  # EQUIVALENCE because the guard is not the last word: a tensor whose heads or
+  # head_dim is wrong fails later anyway, in the `reshape((1, num_heads,
+  # head_dim))` inside the write loop. Probed: under the mutant both
+  # perturbations return `Err(Shape mismatch, got buffer of size ..)`, i.e.
+  # rejected by the reshape rather than the guard, so no test can tell the two
+  # spellings apart.
+  'buffer\.rs:55:40: replace \|\| with &&',
+
   # `apply_logit_bias`'s guard, `bias.is_empty() || logits.is_empty()`,
   # relaxed to `&&`. Skipping the early return when only ONE side is empty
   # still does nothing: with an empty `logits` every `idx < logits.len()` is

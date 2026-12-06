@@ -635,24 +635,36 @@ fn test_write_kv_rejects_each_wrong_dimension_independently() -> Result<()> {
     let (heads, head_dim) = (2usize, 4usize);
 
     let good_k = Tensor::ones((1, heads, head_dim), DType::F32, &device)?;
+    let good_v = Tensor::ones((1, heads, head_dim), DType::F32, &device)?;
 
-    // (label, v shape) — each perturbs exactly one position of [1, 4, 4].
+    // Each perturbs exactly one position of `[1, heads, head_dim]`, and BOTH
+    // tensors carry the same wrong shape.
+    //
+    // Matching k and v matters: `write_kv` has a `k_dims != v_dims` pass-through
+    // check that fires first, so a test that perturbs only ONE side is rejected
+    // by the mismatch and never reaches the per-tensor shape guards. Measured —
+    // an earlier version of this test passed unchanged against the `||` -> `&&`
+    // mutant in the k guard for exactly that reason.
     for (label, shape) in [
         ("batch dim", (2usize, heads, head_dim)),
         ("num_heads", (1, heads + 1, head_dim)),
         ("head_dim", (1, heads, head_dim + 1)),
     ] {
-        let bad_v = Tensor::ones(shape, DType::F32, &device)?;
-        let result = cache.write_kv(0, 0, 0, &good_k, &bad_v);
+        let bad = Tensor::ones(shape, DType::F32, &device)?;
         assert!(
-            result.is_err(),
-            "a v tensor with the wrong {label} (shape {shape:?}) must be rejected"
+            cache.write_kv(0, 0, 0, &bad, &bad).is_err(),
+            "a matching k/v pair with the wrong {label} (shape {shape:?}) \
+             must be rejected by write_kv"
         );
+        // NOTE: `write_kv_batch` has its own k/v guards at different indices
+        // (the tensors are 4D there). Perturbing only `write_kv` leaves the
+        // batch guards' `||` -> `&&` mutants alive — measured. Covering them
+        // needs the same per-dimension sweep through the batch entry point,
+        // which is tracked separately rather than half-written here.
     }
 
     // And the correct shape still works, so the guard is not simply rejecting
     // everything.
-    let good_v = Tensor::ones((1, heads, head_dim), DType::F32, &device)?;
     cache.write_kv(0, 0, 0, &good_k, &good_v)?;
 
     Ok(())
@@ -678,6 +690,40 @@ fn test_write_kv_batch_rejects_two_matching_non_4d_tensors() -> Result<()> {
         cache.write_kv_batch(0, 0, 0, &three_d, &three_d).is_err(),
         "two matching 3D tensors must be rejected by the 4D guard"
     );
+
+    Ok(())
+}
+
+/// `write_kv_batch`'s per-tensor 4D shape guards, dimension by dimension.
+///
+/// This is a SEPARATE pair of guards from `write_kv`'s (different indices —
+/// the tensors are `[1, num_tokens, heads, head_dim]` here). Perturbing only
+/// `write_kv` left the batch guards' `||` -> `&&` mutants alive: with `&&`, a
+/// pair that is wrong in just ONE of heads/head_dim passes the guard.
+#[test]
+fn test_write_kv_batch_rejects_each_wrong_dimension_independently() -> Result<()> {
+    let device = Device::Cpu;
+    let mut cache = PagedKvCache::new(1, 2, 4, 4, device.clone(), false)?;
+    let (heads, head_dim) = (2usize, 4usize);
+    let tokens = 1usize;
+
+    for (label, shape) in [
+        ("num_heads", (1usize, tokens, heads + 1, head_dim)),
+        ("head_dim", (1, tokens, heads, head_dim + 1)),
+    ] {
+        let bad = Tensor::ones(shape, DType::F32, &device)?;
+        // Same shape on both sides so the `k_dims != v_dims` check passes and
+        // the per-tensor guards are what rejects.
+        assert!(
+            cache.write_kv_batch(0, 0, 0, &bad, &bad).is_err(),
+            "a matching k/v batch with the wrong {label} (shape {shape:?}) \
+             must be rejected"
+        );
+    }
+
+    // And the correct shape still works.
+    let good = Tensor::ones((1, tokens, heads, head_dim), DType::F32, &device)?;
+    cache.write_kv_batch(0, 0, 0, &good, &good)?;
 
     Ok(())
 }
