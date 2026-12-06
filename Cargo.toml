@@ -111,19 +111,22 @@ must_use_candidate = "deny"            # 490 -> 0 (cleaned in E-1)
 return_self_not_must_use = "deny"      # 109 -> 0 (7 builder methods tagged)
 missing_const_for_fn = "deny"          # 341 -> 0 (tonic-generated allow'd in grpc.rs)
 
-# warn tier: pedantic/nursery. Measured 232 warnings on 2026-12-06
-# (`cargo clippy --all-targets --workspace --all-features -- -W
-# clippy::pedantic -W clippy::nursery`), down from ~500 when E-3 landed.
-# Breakdown, so the next reader can judge the remainder instead of the total:
-#   113  casting lints (allow tier already silences these by intent)
-#    39  doc-comment backticks
-#    10  similar_names (allow tier, tensor-math convention)
-#     8  float_cmp (all in tests, where exact comparison IS the assertion)
-#     5  collapsible_if
-#     4  items_after_statements
-#    53  everything else, no single lint above 4 occurrences
-# Wholesale deny is still deferred: denying today would need ~200 per-file
-# allows, which encodes the noise instead of removing it.
+# warn tier: pedantic/nursery. Measured 2026-12-06:
+#   cargo clippy --all-targets --workspace --all-features            -> 90
+#   ... -- -W clippy::pedantic -W clippy::nursery                    -> 232
+#
+# Those are two DIFFERENT numbers and only the first is the backlog. The
+# `-W` flags on the command line override the allow tier below, so the 232
+# re-enables lints this file deliberately silences (143 of them are casting
+# lints plus too_many_lines). Quoting 232 as "warnings remaining" — which this
+# comment used to do — overstates the work by more than double.
+#
+# The real 90, by lint:
+#   39  doc backticks          8  float_cmp (tests: exact compare IS the test)
+#    5  collapsing `if`        4  items_after_statements
+#                              34  long tail, no lint above 4
+# Wholesale deny is still deferred, but the reason is now the long tail: there
+# is no single mechanical fix that clears even a third of it.
 pedantic = { level = "warn", priority = -1 }
 nursery = { level = "warn", priority = -1 }
 
