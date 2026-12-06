@@ -31,10 +31,10 @@ impl PagedKvCache {
     }
 
     pub(super) fn update_scale(&mut self, layer_idx: usize, block_id: usize, new_scale: f32) {
-        if let Some(layer) = self.scales.get_mut(layer_idx) {
-            if let Some(slot) = layer.get_mut(block_id) {
-                *slot = new_scale;
-            }
+        if let Some(layer) = self.scales.get_mut(layer_idx)
+            && let Some(slot) = layer.get_mut(block_id)
+        {
+            *slot = new_scale;
         }
     }
 

@@ -123,10 +123,10 @@ impl RadixTree {
     #[must_use]
     pub fn drain_blocks(&mut self) -> Vec<Vec<BlockId>> {
         fn collect(node: &mut RadixNode, out: &mut Vec<Vec<BlockId>>) {
-            if node.is_complete {
-                if let Some(blocks) = node.blocks.take() {
-                    out.push(blocks.as_ref().clone());
-                }
+            if node.is_complete
+                && let Some(blocks) = node.blocks.take()
+            {
+                out.push(blocks.as_ref().clone());
             }
             for child in node.children.values_mut() {
                 collect(child, out);

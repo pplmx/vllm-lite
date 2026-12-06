@@ -147,10 +147,10 @@ impl crate::engine::Engine {
         // Track accuracy in adaptive decoder and record adjustment events
         let total_draft: usize = draft_outputs.iter().map(std::vec::Vec::len).sum();
         let total_accepted: usize = accepted_counts.iter().sum();
-        if let Some(ref mut decoder) = self.adaptive_decoder {
-            if decoder.record_verification(total_draft, total_accepted) {
-                self.scheduler.metrics.record_speculative_adjustment();
-            }
+        if let Some(ref mut decoder) = self.adaptive_decoder
+            && decoder.record_verification(total_draft, total_accepted)
+        {
+            self.scheduler.metrics.record_speculative_adjustment();
         }
 
         // Record the batch-aggregated accepted/drafted ratio (Plan 17.4-F /

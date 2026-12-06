@@ -313,9 +313,9 @@ fn load_config_file(path: &Path) -> Result<AppConfig, ConfigLoadError> {
 impl AppConfig {
     /// Load an [`AppConfig`] starting from `Self::default()` and layering
     /// optional overrides from an explicitly-requested source:
-    ///   1. YAML file at `--config` `path` (if given; takes precedence
-    /// over the env var —, matches the documented
-    ///      `CLI flags > env > YAML` order, OPERATIONS.md:125).
+    ///   1. YAML file at `--config PATH` (if given; takes precedence over the
+    ///      env var — matches the documented `CLI flags > env > YAML` order,
+    ///      OPERATIONS.md:125).
     ///   2. YAML file at `$VLLM_CONFIG_PATH` (if the env var is set).
     ///
     /// When NO source is requested (`None` / env unset), `Ok(defaults)`.

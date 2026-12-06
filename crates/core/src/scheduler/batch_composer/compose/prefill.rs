@@ -339,8 +339,9 @@ mod tests {
 
     /// A resumed prefill whose remainder EQUALS the chunk cap is taken whole.
     ///
-    /// Boundary coverage for `tokens_to_process > chunk_cap && num_computed_tokens
-    /// > 0`: at exactly one chunk the remainder must not be re-split.
+    /// Boundary coverage for
+    /// `tokens_to_process > chunk_cap && num_computed_tokens > 0`: at exactly
+    /// one chunk the remainder must not be re-split.
     ///
     /// NOT a mutation kill, and deliberately so: relaxing that `>` to `>=` makes
     /// the exactly-one-chunk case take the `min(chunk_cap)` branch, which
