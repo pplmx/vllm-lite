@@ -219,8 +219,10 @@ behaviour change, so it is tracked separately.
 † all five are DEAD `cfg` copies, not gaps: they live in the
 `#[cfg(not(feature = "..."))]` stubs, which `--all-features` compiles out. The
 same five mutants are CAUGHT (four) or UNVIABLE (one) by a default-feature scan
-of the same files, so **no mutant survives in both builds**. See "`cfg` pairs
-need two scans" below.
+of the same files, so **no mutant survives in both builds**. Re-checked
+mutation-by-mutation on 2026-12-06 against a fresh default-feature scan
+(165 caught / 38 missed / 25 unviable). See "`cfg` pairs need two scans"
+below.
 
 `Missed` shows `before -> after`: every module listed has been re-scanned since
 its survivors were closed by tests, and the `after` column is 0 for all of them.
