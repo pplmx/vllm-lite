@@ -187,6 +187,11 @@ nextest runner); see
 [`mutation-scheduler-baseline.md`](./mutation-scheduler-baseline.md) for why
 its `Total` differs from the older 591.
 
+Every row counts only the mutants the scan actually EXERCISED: the two
+`builder -> Default::default()` entries excluded in `.cargo/mutants.toml` are
+not in these totals, so `circuit_breaker/**` reads 30 rather than its 32
+listed mutants. Every row re-measured on 2026-12-06.
+
 | Module               | Mutants | Caught | Missed | Timeout | Unviable |
 | -------------------- | ------: | -----: | -----: | ------: | -------: |
 | `scheduler/**`       |     590 |    524 |     0* |       4 |       62 |
@@ -194,7 +199,7 @@ its `Total` differs from the older 591.
 | `speculative/**`     |     218 |    157 |      0 |       0 |       61 |
 | `metrics/**`         |     228 |    220 |      0 |       0 |        8 |
 | `ha/**`              |      28 |     27 |      0 |       0 |        1 |
-| `circuit_breaker/**` |      32 |     19 |      0 |       0 |       13 |
+| `circuit_breaker/**` |      30 |     17 |      0 |       0 |       13 |
 | `error/**`           |      12 |      1 |      0 |       0 |       11 |
 | `routing/**`         |      29 |     29 |      0 |       0 |        0 |
 | `tracing_init.rs`    |       7 |      4 |      0 |       0 |        3 |
