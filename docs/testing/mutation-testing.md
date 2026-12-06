@@ -89,10 +89,33 @@ In-scope modules:
 
 **Out of scope** (deferred to v31+):
 
-- `model/` — compute-intensive, mutant scans too slow
 - `server/` — IO-intensive, mutant payoff low
 - `scheduler/cuda_graph.rs`, `observer.rs`, `stats.rs`, `packing.rs` —
   excluded from baseline for simplicity
+
+> **`model/` moved IN scope.** This list used to say "compute-intensive, mutant
+> scans too slow". Measured across the `paged_tensor`, `components/norm`,
+> `components/positional` and `components/attention` modules, per-file scans
+> take **3–6 minutes**, and the whole `paged_tensor/**` tree (257 mutants) takes
+> 27. That is the same order as the `scheduler` scans already in the matrix.
+>
+> Those scans found and cleared **107 surviving mutants**, so the payoff was
+> not marginal either. The measured state after clearing them:
+>
+> | Module                                       | Mutants |   Time | Missed before → after |
+> | -------------------------------------------- | ------: | -----: | --------------------: |
+> | `paged_tensor/**`                            |     257 | 27 min |                57 → 0 |
+> | `components/positional/rope.rs`              |     123 | 13 min |                19 → 1 |
+> | `components/attention/flash_attention_v3.rs` |      49 |  6 min |                19 → 0 |
+> | `components/norm/**`                         |      29 |  4 min |                12 → 0 |
+> | `components/attention/util.rs`               |      32 |  5 min |                 2 → 0 |
+> | `components/attention/paged_gqa.rs`          |      27 |  4 min |                 4 → 0 |
+> | `components/attention/mla.rs`                |      30 |  4 min |                 2 → 0 |
+> | `components/positional/mrope.rs`             |      32 |  4 min |                 2 → 0 |
+> | `components/attention/rope_gqa.rs`           |      17 |  3 min |                 2 → 0 |
+>
+> The one remaining entry (`rope.rs`) is a registered f32-resolution
+> equivalence, not a gap. `mlp/**` has 3 mutants, all unviable.
 
 ## Usage
 

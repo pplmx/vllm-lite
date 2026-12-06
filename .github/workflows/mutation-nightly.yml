@@ -121,6 +121,21 @@ jobs:
           - { path: scheduler/policy,          baseline: '95' }
           - { path: engine/cuda_graph.rs,      baseline: '60', features: all }
           - { path: engine/spec_dispatch,      baseline: '95' }
+          # `model/` was excluded as "compute-intensive, mutant scans too
+          # slow". Measured: per-file scans take 3-6 minutes and the whole
+          # `paged_tensor/**` tree (257 mutants) takes 27 — the same order as
+          # the `scheduler` entries above. Scanning them found 107 surviving
+          # mutants, so the payoff was not marginal either.
+          #
+          # These two are the largest cleared modules, both at 100% now:
+          #   paged_tensor/**  257 mutants, 244 caught / 0 missed / 13 unviable
+          #   attention/**     158 mutants, 148 caught / 0 missed / 10 unviable
+          # Both need `multi-node`: `paged_kv_cache_wrapper.rs` and the
+          # distributed-KV tests in `scheduler/memory` are gated behind it, and
+          # a default-feature scan reports their tests as missing rather than
+          # failing them.
+          - { path: paged_tensor, crate: model,  package: vllm-model, baseline: '95', features: multi-node }
+          - { path: components/attention, crate: model, package: vllm-model, baseline: '95', features: multi-node }
     steps:
       - uses: actions/checkout@v7
 
@@ -187,7 +202,8 @@ jobs:
           # `--file 'crates/core/src/scheduler/policy/**/*.rs'` lists 14).
           # File-shaped entries (sampling.rs, engine/cuda_graph.rs) are
           # valid globs as-is.
-          TARGET="crates/core/src/${{ matrix.module.path }}"
+          CRATE="${{ matrix.module.crate || 'core' }}"
+          TARGET="crates/${CRATE}/src/${{ matrix.module.path }}"
           if [ -d "$TARGET" ]; then
             FILE_ARG="${TARGET}/**/*.rs"
           else
@@ -215,11 +231,17 @@ jobs:
           case "$FEATURES_SPEC" in
             '')           FEATURE_ARGS="" ;;
             all)          FEATURE_ARGS="--all-features" ;;
+            # A single named feature. `multi-node` gates the distributed-KV
+            # tests that `paged_tensor` and `components/attention` rely on;
+            # without it those tests are compiled out and every mutant in the
+            # gated module reports MISSED (measured on `paged_kv_cache_wrapper.rs`:
+            # 6 phantoms under default features, 0 with the feature on).
+            multi-node)   FEATURE_ARGS="--features multi-node" ;;
             # Fail loudly rather than silently scanning default features:
             # a typo here would otherwise reproduce exactly the
             # "cfg pair scored in the wrong build" bug this branch exists
             # to fix, and it would look like a mutation-score regression.
-            *)            echo "unknown features spec '$FEATURES_SPEC' (want '' or 'all')" >&2
+            *)            echo "unknown features spec '$FEATURES_SPEC' (want '', 'all' or 'multi-node')" >&2
                           exit 2 ;;
           esac
           # `--timeout` bounds ONE mutant's whole build+test cycle, not a
@@ -245,7 +267,7 @@ jobs:
           #   120s + nextest   -> 0 timeouts, 55 caught
           #   180s + nextest   -> 0 timeouts, 55 caught
           cargo mutants \
-            --package vllm-core \
+            --package "${{ matrix.module.package || 'vllm-core' }}" \
             --file "$FILE_ARG" \
             $FEATURE_ARGS \
             --test-tool nextest \

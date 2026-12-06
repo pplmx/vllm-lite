@@ -976,3 +976,68 @@ fn test_gqa_attention_forward_matches_cpu_cuda()
     );
     Ok(())
 }
+
+/// `has_q_norm` / `has_k_norm` must be able to report FALSE.
+///
+/// Both are `Option::is_some()` and both could be replaced with a constant
+/// `true` with the whole suite green — the existing QK-norm test constructs
+/// with norms enabled but never reads either predicate back, and no test
+/// builds the disabled case and checks.
+///
+/// The distinction is not cosmetic: `RopeGqaAttention::apply_qk_norm` and
+/// `GqaAttention`'s forward branch on these, so a constant `true` would run a
+/// norm on weights that do not exist.
+#[test]
+fn test_has_q_norm_and_has_k_norm_report_both_states() {
+    let device = candle_core::Device::Cpu;
+    let (num_heads, num_kv_heads, head_dim) = (2usize, 1usize, 4usize);
+    let hidden_size = num_heads * head_dim;
+
+    let build = |qk_norm: bool| {
+        let q_w = Tensor::zeros((hidden_size, hidden_size), candle_core::DType::F32, &device)?;
+        let k_w = Tensor::zeros(
+            (num_kv_heads * head_dim, hidden_size),
+            candle_core::DType::F32,
+            &device,
+        )?;
+        let v_w = k_w.clone();
+        let o_w = q_w.clone();
+        let (qw, kw) = if qk_norm {
+            (
+                Some(Tensor::ones(head_dim, candle_core::DType::F32, &device)?),
+                Some(Tensor::ones(head_dim, candle_core::DType::F32, &device)?),
+            )
+        } else {
+            (None, None)
+        };
+        GqaAttention::new_with_weights(
+            hidden_size,
+            num_heads,
+            num_kv_heads,
+            head_dim,
+            q_w,
+            k_w,
+            v_w,
+            o_w,
+            crate::components::attention::AttentionConfig::default(),
+            qk_norm,
+            qw,
+            kw,
+        )
+    };
+
+    let with = build(true).expect("QK-norm enabled");
+    assert!(with.has_q_norm(), "QK-norm enabled -> has_q_norm() is true");
+    assert!(with.has_k_norm(), "QK-norm enabled -> has_k_norm() is true");
+
+    let without = build(false).expect("QK-norm disabled");
+    assert!(
+        !without.has_q_norm(),
+        "QK-norm disabled -> has_q_norm() must be false; a constant `true` \
+         would run a norm whose weights do not exist"
+    );
+    assert!(
+        !without.has_k_norm(),
+        "QK-norm disabled -> has_k_norm() must be false"
+    );
+}

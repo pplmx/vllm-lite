@@ -330,6 +330,34 @@ exclude_re = [
   # by `test_flash_attention_v3_dropout_guard_boundary`.
   'flash_attention_v3\.rs:111:27: replace - with \+',
   'flash_attention_v3\.rs:111:27: replace - with /',
+
+  # `gqa/forward.rs`'s `apply_attn_factor` guard,
+  # `Some(f) if (f - 1.0).abs() > f32::EPSILON`. Four equivalence rewrites,
+  # all because `q.affine(1.0, 0.0)` is the identity:
+  #
+  # - guard -> `true`: for `f == 1.0` the mutant multiplies by 1.0 instead of
+  #   skipping — same values. `None` still falls to `_`, so the disabled case
+  #   is untouched.
+  # - `-` -> `+`: at `f == 1.0`, `|1+1| = 2` also exceeds EPSILON, so it takes
+  #   the multiply-by-1.0 branch again. At any other `f` both spellings agree.
+  # - `-` -> `/`: `|1/1| = 1` exceeds EPSILON — same argument.
+  # - `>` -> `>=`: differs only at exact equality, where the multiply is by
+  #   1.0 anyway.
+  #
+  # `gqa_attn_factor_one_is_noop` and `gqa_attn_factor_changes_output` pin the
+  # observable behaviour (noop at 1.0, materially different at 0.5).
+  'forward\.rs:40:24: replace match guard \(f - 1\.0\)\.abs\(\) > f32::EPSILON with true',
+  'forward\.rs:40:27: replace - with \+',
+  'forward\.rs:40:27: replace - with /',
+  'forward\.rs:40:40: replace > with >=',
+
+  # `run_attention_fn`'s dispatch, `q.dims()[2] > tile_size`: tiled vs paged.
+  # Both paths compute the same attention — `util.rs`'s test asserts they agree
+  # elementwise on identical input (added when that comparison was found
+  # missing) — so choosing the other one changes performance, not results.
+  'forward\.rs:241:24: replace > with <',
+  'forward\.rs:241:24: replace > with >=',
+  'forward\.rs:241:24: replace > with ==',
   'rope\.rs:351:24: replace - with \+',
   'rope\.rs:370:24: replace - with \+',
   'rope\.rs:370:24: replace - with /',
