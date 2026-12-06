@@ -312,3 +312,51 @@ fn test_gptq_quantize_reads_each_group_at_its_own_offset() {
         "the last element must dequantize back to ~20; got {deq:?}"
     );
 }
+
+/// The epsilon guards, each at ITS OWN boundary.
+///
+/// AWQ tests `scale > 1e-8` (scale = max_abs/max_q) and GPTQ tests
+/// `max_abs > 1e-8` — different quantities, so they have different boundaries:
+///
+/// - AWQ: `max_abs = 1.5e-7` over `max_q = 15` gives scale exactly `1e-8`, so
+///   the original takes the else branch (`scale_val = 0.0`) and every code is
+///   0; `>=` divides by 1e-8 instead and clamps every code to 15.
+/// - GPTQ: the boundary is `max_abs == 1e-8` itself. Original: scale 1.0, code
+///   0. `>=`: scale 1e-8/15, `inv = 1.5e9`, code clamps to 15.
+///
+/// Both spellings agree everywhere else, which is why `>` -> `>=` survived at
+/// both sites.
+#[test]
+fn test_quantize_epsilon_guards_at_their_exact_boundaries() {
+    let device = Device::Cpu;
+
+    // AWQ: scale == 1e-8.
+    let awq_data = vec![1.5e-7f32, 0.0, 0.0, 0.0];
+    let awq = AWQQuantization::new(4, 4);
+    let awq_q: Vec<u8> = awq
+        .quantize(&awq_data, &[4], &device)
+        .unwrap()
+        .qweight
+        .to_vec1()
+        .unwrap();
+    assert!(
+        awq_q.iter().all(|&c| c == 0),
+        "AWQ at scale == 1e-8 must zero every code (scale_val = 0.0); got \
+         {awq_q:?}. All-15 means the guard was relaxed to `>=`"
+    );
+
+    // GPTQ: max_abs == 1e-8.
+    let gptq_data = vec![1e-8f32, 0.0, 0.0, 0.0];
+    let gptq = GPTQQuantization::new(4, 4);
+    let gptq_q: Vec<u8> = gptq
+        .quantize(&gptq_data, &[4], &device)
+        .unwrap()
+        .qweight
+        .to_vec1()
+        .unwrap();
+    assert!(
+        gptq_q.iter().all(|&c| c == 0),
+        "GPTQ at max_abs == 1e-8 must keep scale 1.0 and code 0; got \
+         {gptq_q:?}. All-15 means the guard was relaxed to `>=`"
+    );
+}

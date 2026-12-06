@@ -59,7 +59,21 @@ mod tests {
         let data = vec![10.0f32, 20.0, 30.0, -10.0];
         let result = quantize(&data);
 
-        assert!(result.scale > 0.0);
+        // `scale` must be `max|data| / 127`, not a constant. The old assertion
+        // here was `scale > 0.0`, which a `max_val > 0.0` -> `< 0.0` rewrite
+        // satisfies: the branch is never taken, scale stays 1.0, and every
+        // "quantized" value is just the input rounded to an integer.
+        assert!(
+            (result.scale - 30.0 / 127.0).abs() < 1e-6,
+            "scale must be max|data|/127 = 0.2362, got {} (a constant 1.0 means \
+             the max_val branch was inverted)",
+            result.scale
+        );
+        assert_eq!(
+            result.values,
+            vec![42.0, 85.0, 127.0, -42.0],
+            "INT8 codes for [10, 20, 30, -10] at that scale"
+        );
         assert_eq!(result.values.len(), data.len());
     }
 
