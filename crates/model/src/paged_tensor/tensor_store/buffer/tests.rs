@@ -799,3 +799,47 @@ fn test_quantized_write_uses_a_scale_derived_from_the_block_max() -> Result<()> 
 
     Ok(())
 }
+
+/// Every token of a batch write must land in its OWN slot.
+///
+/// `current_offset += 1` increments the in-block offset; rewritten to `*= 1`
+/// it stays 0 (the initial value), so every token overwrites the same slot and
+/// only the last survives. `test_write_kv_batch_crosses_block_boundary` cannot
+/// see that: it asserts only the SHAPE of the result, which is `[20, 2, 8]`
+/// whether the data landed in 20 distinct slots or one.
+///
+/// The fixture writes each token's index as its value, so a correct write
+/// reads back `0, 1, 2, ...` and any slot reuse is visible.
+#[test]
+fn test_write_kv_batch_puts_every_token_in_its_own_slot() -> Result<()> {
+    let device = Device::Cpu;
+    let block_size = vllm_traits::BLOCK_SIZE;
+    let num_tokens = block_size + 4; // spans two blocks
+    let (heads, head_dim) = (2usize, 8usize);
+
+    let mut cache = PagedKvCache::new(1, heads, head_dim, 4, device.clone(), false)?;
+
+    // Token i carries the value i in every (head, dim) position.
+    let values: Vec<f32> = (0..num_tokens)
+        .flat_map(|i| std::iter::repeat_n(i as f32, heads * head_dim))
+        .collect();
+    let k = Tensor::from_slice(&values, (1, num_tokens, heads, head_dim), &device)?;
+    let v = Tensor::from_slice(&values, (1, num_tokens, heads, head_dim), &device)?;
+
+    cache.write_kv_batch(0, 0, 0, &k, &v)?;
+
+    let (k_out, _v) = cache.read_kv(0, &[0, 1], num_tokens)?;
+    let got: Vec<f32> = k_out.flatten_all()?.to_vec1()?;
+
+    for token in 0..num_tokens {
+        let slice = &got[token * heads * head_dim..(token + 1) * heads * head_dim];
+        assert!(
+            slice.iter().all(|x| (*x - token as f32).abs() < 1e-6),
+            "token {token} must occupy its own slot with value {token}; got \
+             {slice:?}. An offset that never increments leaves every slot \
+             holding the LAST token written"
+        );
+    }
+
+    Ok(())
+}
